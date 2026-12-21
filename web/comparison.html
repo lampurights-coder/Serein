@@ -14,7 +14,7 @@ button,select,input{font:inherit}button,select,input[type=password]{border:1px s
 button{cursor:pointer}button.primary,button[aria-pressed=true]{background:#0a675d;color:white}
 button:disabled{opacity:.55;cursor:default}
 .grid{display:grid;grid-template-columns:minmax(0,2fr) minmax(16rem,1fr);gap:16px}
-#photo{display:block;width:100%;object-fit:contain;max-height:75vh;border-radius:10px;background:#0c2635}
+#photo[aria-busy=true]{cursor:progress}#photo{cursor:crosshair;display:block;width:100%;object-fit:contain;max-height:75vh;border-radius:10px;background:#0c2635}
 #rows,#attempts{display:grid;gap:7px}
 #groupControls{margin:-8px 0 14px;color:#45606d;font-size:.9rem}
 #groupControls label{display:flex;margin-top:8px;cursor:pointer}
@@ -57,7 +57,7 @@ dialog::backdrop{background:#09192388}
 <button data-layer="original" aria-pressed="true">Original</button><button data-layer="part">Part</button>
 <button data-layer="damage">Damage</button><button data-layer="intersection">Overlap</button>
 </div>
-<p id="selection" class="secondary">Select a finding to see its mask.</p><a id="baseline" target="_blank" rel="noopener">Open original report</a>
+<p id="selection" class="secondary">Click an affected panel in the photo or select a finding.</p><a id="baseline" target="_blank" rel="noopener">Open original report</a>
 </section>
 <section>
 <label>Report <select id="view"><option value="local">Local</option><option value="comparison">Luna comparison</option></select></label>
@@ -83,6 +83,6 @@ dialog::backdrop{background:#09192388}
 </div>
 </dialog>
 <script src="/serein/luna-photo.js?v=1" defer></script>
-<script src="/serein/comparison.js?v=groups-1" defer></script>
+<script src="/serein/comparison.js?v=pick-1" defer></script>
 </body>
 </html>

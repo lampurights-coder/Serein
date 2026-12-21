@@ -195,6 +195,25 @@ def make_router(repository, access, predictor, versions, workflow=None):
         saved = json.loads(repository.read(owner,inspection_id).snapshot_json)
         return {k:saved[k] for k in ("evidence","disposition","transform")}
 
+    @router.get("/inspections/{inspection_id}/pick")
+    def pick(inspection_id: str, x: int, y: int, owner: str=Depends(access.owner_for)):
+        from .evidence import unpack
+        snapshot,_ = read_snapshot(repository.read(owner,inspection_id).snapshot_json)
+        hits = []
+        for row in snapshot["local"]["findings"]:
+            layers = snapshot["layers"][row["id"]]
+            part = layers.get("part")
+            if not part:
+                continue
+            left,top,w,h = part["box"]
+            if not (left<=x<left+w and top<=y<top+h):
+                continue
+            panel = door_panel(part,row["assignment"],snapshot.get("evidence",[]))
+            if unpack(panel)[y,x]:
+                damage = layers["damage"]
+                hits.append((not bool(unpack(damage)[y,x]),panel["area"],damage["area"],row["id"]))
+        return {"ids":[r[-1] for r in sorted(hits)]}
+
     @router.get("/inspections/{inspection_id}/groups")
     def groups(inspection_id: str, attempt_id: str | None=None, owner: str=Depends(access.owner_for)):
         record = repository.read(owner,inspection_id)
