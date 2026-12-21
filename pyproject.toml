@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "serein"
+version = "1.0.0"
+description = "Vehicle damage inspection and evidence review"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115,<0.116", "pydantic>=2.10,<3", "numpy", "scipy",
+    "Pillow", "python-multipart", "PyYAML>=6", "prometheus-client", "uvicorn",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=8", "httpx", "jsonschema"]
+
+[tool.setuptools]
+package-dir = { "" = "src", "serein.config" = "config" }
+packages = ["serein", "serein.config", "serein.api", "serein.matching", "serein.rendering",
+            "serein.review", "serein.inference", "serein.storage", "serein.evaluation"]
+
+[tool.setuptools.package-data]
+"serein.config" = ["*.yaml"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 105
+target-version = "py312"

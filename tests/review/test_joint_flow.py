@@ -2,7 +2,7 @@ from copy import deepcopy
 
 import pytest
 
-from src.review.projections import apply
+from serein.review.projections import apply
 
 
 @pytest.mark.parametrize("verdict,choice,state,displaced",[

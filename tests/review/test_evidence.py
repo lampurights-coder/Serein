@@ -1,8 +1,8 @@
 import numpy as np
 
-from src.review.evidence import observations, pack, unpack
-from src.review.findings import build_findings
-from src.review.projections import dispute
+from serein.matching.evidence import observations, pack, unpack
+from serein.matching.findings import build_findings
+from serein.review.projections import dispute
 from .fixtures import rectangle, separate_marks, two_doors
 
 

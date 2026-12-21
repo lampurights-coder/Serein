@@ -1,10 +1,10 @@
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from src.review.access import OwnerAccess
-from src.review.app import create_app
-from src.review.repository import Repository
-from src.review.snapshot import build
+from serein.api.access import OwnerAccess
+from serein.api.app import create_app
+from serein.storage.repository import Repository
+from serein.matching.snapshot import build
 from .fixtures import SHAPE,rectangle
 from .test_foundation import jpeg
 

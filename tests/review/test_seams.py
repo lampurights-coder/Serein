@@ -1,5 +1,5 @@
-from src.review.evidence import pack
-from src.review.joints import proposals
+from serein.matching.evidence import pack
+from serein.matching.joints import proposals
 from .fixtures import rectangle
 
 

@@ -1,6 +1,6 @@
 from copy import deepcopy
 
-from src.review.decisions import validate
+from serein.review.decisions import validate
 from .fixtures import sample_answers
 
 

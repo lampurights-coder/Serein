@@ -7,16 +7,16 @@ import io
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from src.review.access import OwnerAccess
-from src.review.app import create_app
-from src.review.attempts import reserve
-from src.review.billing import apply_receipt
-from src.review.models import Snapshot
-from src.review.policy import Policy
-from src.review.provider import Outcome, Provider
-from src.review.repository import Repository
-from src.review.snapshot import build
-from src.review.workflow import Workflow
+from serein.api.access import OwnerAccess
+from serein.api.app import create_app
+from serein.review.attempts import reserve
+from serein.review.billing import apply_receipt
+from serein.models import Snapshot
+from serein.review.policy import Policy
+from serein.review.provider import Outcome, Provider
+from serein.storage.repository import Repository
+from serein.matching.snapshot import build
+from serein.review.workflow import Workflow
 
 from .fixtures import SHAPE,two_doors
 
@@ -106,7 +106,7 @@ def test_atomic_reuse_and_receipts(tmp_path):
 def test_concurrent_claim(tmp_path):
     repo = Repository(tmp_path/"offline.sqlite")
     repo.setup()
-    from src.review.attempts import setup
+    from serein.review.attempts import setup
     setup(repo)
     snapshot = Snapshot("I1","alice","digest","{}","{}","{}","2026-12-20")
     repo.save(snapshot,b"original",b"upright")
@@ -119,7 +119,7 @@ def test_concurrent_claim(tmp_path):
 
 def test_recover_after_dispatch_cannot_replay(tmp_path):
     import asyncio
-    from src.review.attempts import preflight
+    from serein.review.attempts import preflight
     repo = Repository(tmp_path/"offline.sqlite")
     repo.setup()
     provider = FakeProvider()
@@ -139,7 +139,7 @@ def test_recover_after_dispatch_cannot_replay(tmp_path):
 
 
 def test_budget_preflight_keeps_one_reserved_dispatch(tmp_path):
-    from src.review.attempts import setup,preflight
+    from serein.review.attempts import setup,preflight
     repo=Repository(tmp_path/"budget.sqlite")
     repo.setup()
     setup(repo)

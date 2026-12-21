@@ -1,7 +1,7 @@
 from fastapi import FastAPI, Depends
 from fastapi.testclient import TestClient
 
-from src.review.access import COOKIE, OwnerAccess
+from serein.api.access import COOKIE, OwnerAccess
 
 
 def test_owner_expiry_and_same_origin():

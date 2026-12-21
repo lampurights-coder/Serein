@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
-from src.review.findings import build_findings
-from src.review.evidence import observations
+from serein.matching.findings import build_findings
+from serein.matching.evidence import observations
 
 @pytest.mark.parametrize("label,second,isolated,expected",[
     ("dent",False,False,1),("scratch",False,False,2),

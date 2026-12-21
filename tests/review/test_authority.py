@@ -1,4 +1,4 @@
-from tools.review_eval.score import decision,metrics
+from serein.evaluation.score import decision,metrics
 
 
 def test_absent_baseline_and_unratified_calibration():
@@ -12,7 +12,7 @@ def test_absent_baseline_and_unratified_calibration():
 
 
 def test_approval_is_per_task_and_does_not_change_live_authority():
-    from src.review.policy import Policy
+    from serein.review.policy import Policy
     import pytest
     policy=Policy(owner="owner")
     kwargs=dict(task="damage",damage_type="scratch",evidence={"grouped_cases":50},owner="owner",

@@ -18,3 +18,13 @@
 .env*
 __pycache__/
 !/.gitignore
+
+!/pyproject.toml
+!/config/*.yaml
+!/deploy/*.service
+!/deploy/*.sh
+!/deploy/*.yml
+/.venv/
+/build/
+/dist/
+/src/*.egg-info/

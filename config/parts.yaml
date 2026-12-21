@@ -1,0 +1,22 @@
+# Names that can describe either side of the vehicle.
+side_sensitive:
+  - front door
+  - rear door
+  - front fender
+  - rear quarter panel
+  - headlight
+  - tail light
+  - fog light
+  - fog lamp
+  - side mirror
+  - front wheel
+  - rear wheel
+  - rocker panel
+  - front side window
+  - rear side window
+aliases:
+  quarter panel: rear quarter panel
+damage_aliases:
+  glass shatter: broken glass
+  tire flat: flat tire
+  lamp broken: broken lamp

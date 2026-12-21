@@ -3,8 +3,8 @@ import sqlite3
 from fastapi import HTTPException
 import pytest
 
-from src.review.models import Snapshot
-from src.review.repository import Repository
+from serein.models import Snapshot
+from serein.storage.repository import Repository
 
 
 def test_snapshot_is_owner_scoped_and_idempotent(tmp_path):

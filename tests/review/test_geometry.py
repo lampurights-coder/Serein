@@ -2,7 +2,7 @@ from itertools import product
 
 import pytest
 
-from src.review.geometry import Transform, clip_box
+from serein.matching.geometry import Transform, clip_box
 
 
 @pytest.mark.parametrize("exif,angle", product(range(1, 9), (0, 90, 180, 270)))

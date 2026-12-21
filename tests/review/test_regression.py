@@ -3,7 +3,7 @@ from threading import Lock
 
 import pytest
 
-from src.review.provider import Provider
+from serein.review.provider import Provider
 
 
 def test_transport_does_not_retry_on_ambiguous_failure(monkeypatch):
@@ -40,7 +40,7 @@ def test_integrated_startup_initializes_all_storage(tmp_path,monkeypatch):
     import sqlite3
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
-    from src.review.integration import register
+    from serein.integration import register
     monkeypatch.setenv("SEREIN_REVIEW_V3","1")
     monkeypatch.setenv("SEREIN_REVIEW_HTTP_LAN","1")
     monkeypatch.setenv("SEREIN_REVIEW_OWNER_KEY","fixture-private-key-0000000000000000")

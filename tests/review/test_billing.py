@@ -1,4 +1,4 @@
-from src.review.billing import finish,pending,totals,confirmed_cost
+from serein.review.billing import finish,pending,totals,confirmed_cost
 
 
 def test_invalid_cached_counts_and_unknowns():
@@ -14,10 +14,10 @@ def test_invalid_cached_counts_and_unknowns():
 def test_exact_receipt_conflict_and_currency_totals(tmp_path):
     from contextlib import closing
     import json
-    from src.review import attempts
-    from src.review.billing import apply_receipt
-    from src.review.legacy import LegacyLedger
-    from src.review.repository import Repository
+    from serein.review import attempts
+    from serein.review.billing import apply_receipt
+    from serein.review.legacy import LegacyLedger
+    from serein.storage.repository import Repository
     repo=Repository(tmp_path/"ledger.sqlite")
     attempts.setup(repo)
     ledger=LegacyLedger(repo)

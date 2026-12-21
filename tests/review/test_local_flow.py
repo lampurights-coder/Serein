@@ -1,7 +1,7 @@
 from copy import deepcopy
 
-from src.review.evidence import pack,observations
-from src.review.findings import build_findings
+from serein.matching.evidence import pack,observations
+from serein.matching.findings import build_findings
 from .fixtures import rectangle
 
 

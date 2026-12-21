@@ -1,8 +1,8 @@
-from tools.review_eval.cases import Case
-from tools.review_eval.match import match
-from tools.review_eval.reviews import summarize
-from tools.review_eval.score import compare,decision
-from tools.review_eval.split import grouped_split
+from serein.evaluation.cases import Case
+from serein.evaluation.match import match
+from serein.evaluation.reviews import summarize
+from serein.evaluation.score import compare,decision
+from serein.evaluation.split import grouped_split
 
 ROW = dict(type="scratch",part="front_door",box=[1,1,10,4])
 

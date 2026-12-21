@@ -1,8 +1,8 @@
-from src.review.assignment import assign
-from src.review.decisions import validate
-from src.review.evidence import pack,observations
-from src.review.findings import build_findings
-from src.review.projections import validate_projection
+from serein.matching.assignment import assign
+from serein.review.decisions import validate
+from serein.matching.evidence import pack,observations
+from serein.matching.findings import build_findings
+from serein.review.projections import validate_projection
 from .fixtures import rectangle
 
 from copy import deepcopy
@@ -85,7 +85,7 @@ def test_small_competing_outline_does_not_remove_bumper_ownership():
 
 
 def test_duplicate_door_resolves_only_with_matching_labels_from_both_models():
-    from src.review.parts import fuse_links
+    from serein.matching.parts import fuse_links
 
     front = rectangle(9,8,31,44)
     rear = rectangle(10,8,31,44)
@@ -102,9 +102,9 @@ def test_duplicate_door_resolves_only_with_matching_labels_from_both_models():
 
 
 def test_saved_unassigned_mark_can_be_restored_from_original_door_evidence():
-    from src.review.assignment import COMPETING_MASKS
-    from src.review.evidence import unpack
-    from src.review.snapshot import repair_saved_doors
+    from serein.matching.assignment import COMPETING_MASKS
+    from serein.matching.evidence import unpack
+    from serein.matching.snapshot import repair_saved_doors
 
     front = rectangle(9,8,31,44)
     rear = rectangle(10,8,31,44)

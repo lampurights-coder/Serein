@@ -1,12 +1,12 @@
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from src.review.access import OwnerAccess
-from src.review.app import create_app
-from src.review.policy import Policy
-from src.review.repository import Repository
-from src.review.snapshot import build
-from src.review.workflow import Workflow
+from serein.api.access import OwnerAccess
+from serein.api.app import create_app
+from serein.review.policy import Policy
+from serein.storage.repository import Repository
+from serein.matching.snapshot import build
+from serein.review.workflow import Workflow
 from .fixtures import two_doors, SHAPE
 from .test_attempts import FakeProvider
 from .test_foundation import jpeg

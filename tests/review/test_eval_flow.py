@@ -1,5 +1,5 @@
-from tools.review_eval.run import evaluate
-from tools.review_eval.benchmark import benchmark
+from serein.evaluation.run import evaluate
+from serein.evaluation.benchmark import benchmark
 
 
 def test_repeatable_grouped_ab_comparison():

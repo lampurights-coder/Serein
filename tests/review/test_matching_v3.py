@@ -1,10 +1,10 @@
 import numpy as np
-from src.review.evidence import observations,pack
-from src.review.assignment import assign
-from src.review.findings import build_findings
-from src.review.projections import apply
-from src.review.snapshot import repair_saved_doors
-from src.review.parts import fuse_links
+from serein.matching.evidence import observations,pack
+from serein.matching.assignment import assign
+from serein.matching.findings import build_findings
+from serein.review.projections import apply
+from serein.matching.snapshot import repair_saved_doors
+from serein.matching.parts import fuse_links
 
 def test_border_and_conflict():
     m=np.ones((20,100),bool)

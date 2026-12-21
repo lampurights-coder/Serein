@@ -1,8 +1,8 @@
 import numpy as np
 from io import BytesIO
 from PIL import Image
-from src.review.panel_damage import panel_masks,overlay,color
-from src.review.evidence import pack
+from serein.rendering.panel_damage import panel_masks,overlay,color
+from serein.matching.evidence import pack
 
 def test_masks_by_panel_and_damage():
     panel=np.ones((30,100),bool)
@@ -27,7 +27,7 @@ def test_masks_by_panel_and_damage():
     assert color('scratch')!=color('dent')
 
 def test_tiles_are_isolated_and_aligned():
-    from src.review.panel_damage import mask_tiles
+    from serein.rendering.panel_damage import mask_tiles
     import base64
     scratch=np.zeros((100,100),bool)
     scratch[12:17,8:10]=True

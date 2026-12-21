@@ -1,5 +1,5 @@
-from src.review.decisions import validate
-from src.review.projections import apply
+from serein.review.decisions import validate
+from serein.review.projections import apply
 from .fixtures import sample_answers
 
 

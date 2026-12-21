@@ -1,0 +1,270 @@
+"""Owner-scoped routes. All model and transport dependencies are injected."""
+
+import asyncio
+import io
+import json
+from pathlib import PurePosixPath
+from typing import Literal
+from uuid import uuid4
+
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Response, UploadFile
+from fastapi.exceptions import RequestValidationError
+from fastapi.routing import APIRoute
+from PIL import Image, UnidentifiedImageError
+from pydantic import BaseModel, Field
+
+from serein.api.access import COOKIE
+from serein.rendering.layers import door_panel, render
+from serein.rendering.groups import combined, display_groups, summary
+from serein.models import Snapshot, canonical, digest
+from serein.storage.repository import now
+from serein.matching.snapshot import read_snapshot
+
+MAX = 16 * 1024**2
+
+
+class SignIn(BaseModel):
+    key: str = Field(min_length=1,max_length=512)
+
+
+class ApproveReview(BaseModel):
+    preview_id: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+def inspect_photo(content):
+    try:
+        with Image.open(io.BytesIO(content),formats=("JPEG","PNG","WEBP")) as image:
+            w,h = image.size
+            if min(w,h)<16 or max(w,h)>12000 or w*h>24_000_000 or max(w,h)>8*min(w,h):
+                raise ValueError("Unsupported image dimensions")
+            image.verify()
+    except (UnidentifiedImageError,Image.DecompressionBombError,OSError,ValueError,SyntaxError) as exc:
+        raise HTTPException(422,detail={"code":"invalid_photo","message":"Use a JPEG, PNG or WebP photo up to 24 MP"}) from exc
+
+
+def error(status,code,message):
+    return HTTPException(status,detail={"code":code,"message":message})
+
+
+class ComparisonRoute(APIRoute):
+    def get_route_handler(self):
+        handle = super().get_route_handler()
+
+        async def with_safe_errors(request):
+            try:
+                return await handle(request)
+            except RequestValidationError as exc:
+                raise error(422,"invalid_fields","Check the required photo and inspection settings") from exc
+            except HTTPException as exc:
+                if isinstance(exc.detail, str):
+                    code = {413:"photo_size",422:"invalid_photo",429:"local_busy",507:"low_storage"}.get(
+                        exc.status_code,"inspection_failed")
+                    raise error(exc.status_code,code,exc.detail) from exc
+                raise
+        return with_safe_errors
+
+
+def make_router(repository, access, predictor, versions, workflow=None):
+    router = APIRouter(prefix="/v3",tags=["Comparison"],route_class=ComparisonRoute)
+    local_slot = asyncio.Lock()
+
+    @router.post("/session")
+    def session(body: SignIn, request: Request, response: Response):
+        access.same_origin(request)
+        token = access.issue(body.key)
+        response.set_cookie(COOKIE,token,max_age=access.duration,
+                            httponly=True,secure=access.secure,samesite="strict")
+        return {"status":"ready","csrf":access.request_token(token)}
+
+    @router.get("/session")
+    def current_session(request: Request, response: Response, owner: str=Depends(access.owner_for)):
+        response.headers["Cache-Control"] = "no-store"
+        return {"status":"ready","csrf":access.request_token(request.cookies[COOKIE])}
+
+    def document(record, *, attempt_id=None, reason=None, reused=False):
+        snapshot,repaired = read_snapshot(record.snapshot_json)
+        local = snapshot["local"]
+        base = f"/v3/inspections/{record.inspection_id}"
+        if workflow:
+            status,selected,attempts,comparison,stored_reason = workflow.report(record,attempt_id)
+        else:
+            status,selected,attempts,comparison,stored_reason = "unnecessary",None,[],None,None
+            if attempt_id:
+                raise error(404,"attempt_missing","Review attempt not found")
+        if comparison and repaired:
+            local_findings = {f["id"]:f for f in local["findings"]}
+            for finding in comparison["findings"]:
+                if finding["id"] in repaired:
+                    corrected = local_findings[finding["id"]]
+                    finding.update(assignment=corrected["assignment"],ownership_state=corrected["ownership_state"])
+                    if finding["review"]=="proposed":
+                        finding["reason"] = corrected["reason"]
+            comparison["unassigned"] = [fid for fid in comparison["unassigned"] if fid not in repaired]
+        if reason and selected is None:
+            stored_reason = reason
+            status = "unnecessary" if reason in {"local_only","no_eligible_damage","preview_required"} else "unreviewed"
+        return dict(version="3",inspection_id=record.inspection_id,baseline_url=base+"/baseline",
+                    original_url=base+"/original",authority="shadow",review_status=status,
+                    reason=stored_reason,reused=reused,selected_attempt_id=selected,attempts=attempts,
+                    local=local,comparison=comparison)
+
+    @router.post("/inspections")
+    async def upload(response: Response, file: UploadFile=File(...),
+                     parts_conf: float=Form(.30,ge=.1,le=1),damage_conf: float=Form(.30,ge=.1,le=1),
+                     adaptive: Literal["off","balanced","speed"]=Form("balanced"),
+                     rotation: int=Form(-1),
+                     review_mode: Literal["auto","local"]=Form("auto"),owner: str=Depends(access.owner_for)):
+        if rotation not in {-1,0,90,180,270}:
+            raise error(422,"rotation","Invalid rotation")
+        content = await file.read(MAX+1)
+        if len(content)>MAX:
+            raise error(413,"photo_size","Maximum upload size is 16 MiB")
+        await asyncio.to_thread(inspect_photo,content)
+        settings = dict(parts_conf=parts_conf,damage_conf=damage_conf,adaptive=adaptive,rotation=rotation)
+        settings_json = canonical({"settings":settings,"versions":versions})
+        checksum = digest(content)
+        record = repository.matching(owner,checksum,settings_json)
+        existing = record is not None
+        if record is None:
+            if local_slot.locked():
+                raise error(429,"local_busy","Another inspection is running")
+            async with local_slot:
+                with repository.write(2*len(content)):
+                    pass
+                name = PurePosixPath((file.filename or "photo").replace(chr(92),"/")).name[:160]
+                baseline,snapshot,upright = await predictor(content,name,settings)
+                record = repository.save(Snapshot(uuid4().hex,owner,checksum,settings_json,
+                                                   canonical(baseline),canonical(snapshot),now()),content,upright)
+        local = json.loads(record.snapshot_json)["local"]
+        if review_mode == "local":
+            reason = "local_only"
+        elif local["findings"] or local["joints"]:
+            reason = "preview_required"
+        else:
+            reason = "no_eligible_damage"
+        result = document(record,reason=reason,reused=existing)
+        polling(response,result)
+        return result
+
+    def polling(response,result):
+        if result["review_status"] in {"queued","running"}:
+            response.status_code = 202
+            response.headers["Location"] = "/v3/inspections/"+result["inspection_id"]
+            response.headers["Retry-After"] = "1"
+
+    @router.get("/inspections/{inspection_id}/luna-preview")
+    def preview(inspection_id: str, response: Response, owner: str=Depends(access.owner_for)):
+        if workflow is None:
+            raise error(409,"external_review_disabled","Luna preview is unavailable")
+        response.headers["Cache-Control"] = "no-store"
+        return workflow.preview(repository.read(owner,inspection_id))
+
+    @router.post("/inspections/{inspection_id}/luna-preview")
+    async def approve(inspection_id: str, body: ApproveReview, response: Response,
+                      owner: str=Depends(access.owner_for)):
+        if workflow is None:
+            raise error(409,"external_review_disabled","External review is disabled")
+        row = repository.read(owner,inspection_id)
+        selected = await workflow.approve(row,body.preview_id)
+        result = document(row,attempt_id=selected)
+        polling(response,result)
+        return result
+
+    @router.post("/inspections/{inspection_id}/reanalyze")
+    async def reanalyze(inspection_id: str, owner: str=Depends(access.owner_for)):
+        repository.read(owner,inspection_id)
+        raise error(409,"preview_required","Open the Luna preview before approving another review")
+
+    @router.get("/inspections/{inspection_id}")
+    def status(inspection_id: str, attempt_id: str | None=None, owner: str=Depends(access.owner_for)):
+        return document(repository.read(owner,inspection_id),attempt_id=attempt_id)
+
+    @router.get("/inspections/{inspection_id}/baseline")
+    def baseline(inspection_id: str, owner: str=Depends(access.owner_for)):
+        return json.loads(repository.read(owner,inspection_id).baseline_json)
+
+    @router.get("/inspections/{inspection_id}/original")
+    def original(inspection_id: str, owner: str=Depends(access.owner_for)):
+        raw = repository.read(owner,inspection_id,image="original")
+        with Image.open(io.BytesIO(raw)) as image:
+            media = Image.MIME[image.format]
+        return Response(raw,media_type=media,headers={"X-Content-Type-Options":"nosniff"})
+
+    @router.get("/inspections/{inspection_id}/evidence")
+    def evidence(inspection_id: str, owner: str=Depends(access.owner_for)):
+        saved = json.loads(repository.read(owner,inspection_id).snapshot_json)
+        return {k:saved[k] for k in ("evidence","disposition","transform")}
+
+    @router.get("/inspections/{inspection_id}/panels/{part_id}/tiles")
+    def panel_tiles(inspection_id: str, part_id: str, owner: str=Depends(access.owner_for)):
+        from serein.rendering.panel_damage import panel_masks, mask_tiles
+        snapshot,_ = read_snapshot(repository.read(owner,inspection_id).snapshot_json)
+        _,masks = panel_masks(snapshot,part_id)
+        if not masks:
+            raise error(404,"no_panel_damage","No visible damage mask on this part")
+        return mask_tiles(masks)
+
+    @router.get("/inspections/{inspection_id}/panels/{part_id}/damage")
+    def panel_damage(inspection_id: str, part_id: str, kind: str | None=None,
+                     owner: str=Depends(access.owner_for)):
+        from serein.rendering.panel_damage import panel_masks, overlay, color
+        snapshot,_ = read_snapshot(repository.read(owner,inspection_id).snapshot_json)
+        panel,masks = panel_masks(snapshot,part_id)
+        if not masks or (kind is not None and kind not in masks):
+            raise error(404,"no_panel_damage","No visible damage of this type on the selected panel")
+        raw = repository.read(owner,inspection_id,image="upright")
+        legend = json.dumps({label:color(label) for label in masks},ensure_ascii=True)
+        return Response(overlay(raw,panel,masks,kind),media_type="image/png",
+                        headers={"Cache-Control":"private, no-store","X-Damage-Colors":legend})
+
+    @router.get("/inspections/{inspection_id}/pick")
+    def pick(inspection_id: str, x: int, y: int, owner: str=Depends(access.owner_for)):
+        from serein.matching.evidence import unpack
+        snapshot,_ = read_snapshot(repository.read(owner,inspection_id).snapshot_json)
+        hits = []
+        for row in snapshot["local"]["findings"]:
+            layers = snapshot["layers"][row["id"]]
+            part = layers.get("part")
+            if not part:
+                continue
+            left,top,w,h = part["box"]
+            if not (left<=x<left+w and top<=y<top+h):
+                continue
+            panel = door_panel(part,row["assignment"],snapshot.get("evidence",[]))
+            if unpack(panel)[y,x]:
+                damage = layers["damage"]
+                hits.append((not bool(unpack(damage)[y,x]),panel["area"],damage["area"],row["id"]))
+        return {"ids":[r[-1] for r in sorted(hits)]}
+
+    @router.get("/inspections/{inspection_id}/groups")
+    def groups(inspection_id: str, attempt_id: str | None=None, owner: str=Depends(access.owner_for)):
+        record = repository.read(owner,inspection_id)
+        snapshot,_ = read_snapshot(record.snapshot_json)
+        doc = document(record,attempt_id=attempt_id)
+        return {view:summary(doc[view]["findings"],snapshot["layers"])
+                for view in ("local","comparison") if doc.get(view)}
+
+    @router.get("/inspections/{inspection_id}/findings/{finding_id}/image")
+    def layer(inspection_id: str, finding_id: str, layer: Literal["part","damage","intersection"],
+              grouped: bool=False, view: Literal["local","comparison"]="local",attempt_id: str | None=None,owner: str=Depends(access.owner_for)):
+        record = repository.read(owner,inspection_id)
+        snapshot,_ = read_snapshot(record.snapshot_json)
+        shown = snapshot["local"] if view=="local" else document(record,attempt_id=attempt_id)["comparison"]
+        if shown is None:
+            raise error(404,"comparison_missing","No reviewed comparison for this attempt")
+        if finding_id not in snapshot["layers"]:
+            raise error(404,"finding_missing","Finding not found")
+        packed = snapshot["layers"][finding_id].get(layer)
+        if grouped and packed and layer!="part":
+            group = next(g for g in display_groups(shown["findings"],snapshot["layers"])
+                         if g[0]["id"]==finding_id or any(r["id"]==finding_id for r in g))
+            packed = combined(group,snapshot["layers"],layer)
+        if not packed:
+            return Response(status_code=204)
+        if layer == "part":
+            finding = next((row for row in snapshot["local"]["findings"] if row["id"] == finding_id), None)
+            if finding:
+                packed = door_panel(packed, finding["assignment"], snapshot.get("evidence", []))
+        return Response(render(repository.read(owner,inspection_id,image="upright"),packed,layer),media_type="image/png")
+
+    return router
