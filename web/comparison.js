@@ -102,7 +102,7 @@ function render(value) {
         pick.dataset.ids = (row.members || [row]).map(r=>r.id).join(",");
         pick.dataset.assigned = String(Boolean(row.assignment.part_id));
         pick.onclick = () => {
-            const mode = pick.dataset.mode || ($("layers").querySelector('[data-layer=part]').getAttribute("aria-pressed")==="true" && row.assignment.part_id ? "part" : "damage");
+            const mode = pick.dataset.mode || (!$("legend").hidden && row.assignment.part_id ? "panel" : null) || ($("layers").querySelector('[data-layer=part]').getAttribute("aria-pressed")==="true" && row.assignment.part_id ? "part" : "damage");
             selected = row;
             $("selection").textContent = row.assignment.share === null ? "Overlap unavailable" :
                 (row.assignment.share * 100).toFixed(1) + (row.members ? "% of the combined damage overlaps this part" : "% of the original connected defect overlaps this part");
@@ -149,11 +149,48 @@ function render(value) {
 
 }
 function closePanel() {
+    $("photo").hidden=false;
     $("legend").hidden=true;
     $("allDamage").setAttribute("aria-pressed","false");
     $("photo").removeAttribute("aria-busy");
 }
-async function showPanel(kind="") {
+async function loadBitmap(src) {
+    const image=new Image();
+    image.src=src;
+    await image.decode();
+    return image;
+}
+function drawDetail(canvas,photo,tile,full,masked,thumb=false) {
+    const w=photo.naturalWidth,h=photo.naturalHeight;
+    const tw=tile.image.naturalWidth, th=tile.image.naturalHeight;
+    const pad=Math.max(24,Math.max(tw,th)*.22);
+    let width=full?w:Math.min(w,tw+2*pad);
+    let height=full?h:Math.min(h,th+2*pad);
+    const ratio=thumb?1.5:1.65;
+    if (!full) {
+        width=Math.min(w,Math.max(width,height*ratio));
+        height=Math.min(h,Math.max(height,width/ratio));
+    }
+    const left=Math.max(0,Math.min(w-width,tile.left+tw/2-width/2));
+    const top=Math.max(0,Math.min(h-height,tile.top+th/2-height/2));
+    const scale=thumb?Math.min(300/width,200/height):Math.min(1500/width,1200/height);
+    canvas.width=thumb?300:Math.round(width*scale);
+    canvas.height=thumb?200:Math.round(height*scale);
+    const ctx=canvas.getContext("2d");
+    ctx.fillStyle="#0c2635";
+    ctx.fillRect(0,0,canvas.width,canvas.height);
+    ctx.translate((canvas.width-width*scale)/2,(canvas.height-height*scale)/2);
+    ctx.scale(scale,scale);
+    ctx.beginPath();
+    ctx.rect(0,0,width,height);
+    ctx.clip();
+    ctx.drawImage(photo,-left,-top);
+    if (masked) {
+        ctx.imageSmoothingEnabled=scale<2;
+        ctx.drawImage(tile.image,tile.left-left,tile.top-top);
+    }
+}
+async function showPanel() {
     const pid=$("panelSelect").value;
     if (!pid || !report) return;
     const token=++layerRequest;
@@ -161,42 +198,64 @@ async function showPanel(kind="") {
     $("photo").setAttribute("aria-busy","true");
     $("selection").textContent="Loading damage on "+label+"...";
     try {
-        const response=await fetch(reportUrl()+"/panels/"+encodeURIComponent(pid)+"/damage"+
-            (kind ? "?kind="+encodeURIComponent(kind) : ""));
-        if (!response.ok) throw Error("No visible damage mask available on "+label+".");
-        const colors=JSON.parse(response.headers.get("X-Damage-Colors"));
-        const data=await response.blob();
+        const [tiles,photo]=await Promise.all([
+            fetchJson(reportUrl()+"/panels/"+encodeURIComponent(pid)+"/tiles"),
+            loadBitmap(report.original_url)
+        ]);
+        await Promise.all(tiles.map(async tile=>{
+            tile.image=await loadBitmap("data:image/png;base64,"+tile.png);
+        }));
         if (token!==layerRequest) return;
-        const url=URL.createObjectURL(data);
-        $("photo").addEventListener("load",()=>URL.revokeObjectURL(url),{once:true});
-        $("photo").src=url;
+        let activeTile=tiles.find(tile=>tile.name===selected?.damage_type)||tiles[0];
+        let full=false, masked=true;
+        $("photo").hidden=true;
         $("legend").hidden=false;
         $("panelTitle").textContent=label;
         $("chips").replaceChildren();
-        for (const [name,color] of [["",""],...Object.entries(colors)]) {
+        function update() {
+            $("typeName").textContent=title(activeTile.name);
+            $("maskToggle").textContent=masked?"Hide mask":"Show mask";
+            $("maskToggle").setAttribute("aria-pressed",String(masked));
+            $("zoomToggle").textContent=full?"Close-up":"Full photo";
+            $("zoomToggle").setAttribute("aria-pressed",String(full));
+            for (const button of $("chips").children)
+                button.setAttribute("aria-pressed",String(button.dataset.kind===activeTile.name));
+            $("detail").setAttribute("aria-label",label+" / "+title(activeTile.name)+(masked?" highlighted":" original"));
+            drawDetail($("detail"),photo,activeTile,full,masked);
+            $("selection").textContent=masked ? "Showing only "+title(activeTile.name)+" on "+label+"." : "Original photo with the mask hidden.";
+        }
+        for (const tile of tiles) {
             const button=document.createElement("button");
-            button.setAttribute("aria-pressed",String(name===kind));
-            if (color) {
-                const dot=document.createElement("i");
-                dot.style.backgroundColor=color;
-                button.append(dot);
-            }
-            button.append(document.createTextNode(name ? title(name) : "All types"));
-            button.onclick=()=>showPanel(name);
+            button.dataset.kind=tile.name;
+            const preview=document.createElement("canvas");
+            preview.setAttribute("aria-hidden","true");
+            drawDetail(preview,photo,tile,false,true,true);
+            const caption=document.createElement("span"),dot=document.createElement("i");
+            dot.style.backgroundColor=tile.color;
+            caption.append(dot,document.createTextNode(title(tile.name)));
+            button.append(preview,caption);
+            button.onclick=()=>{
+                activeTile=tile;
+                masked=true;
+                selected=visibleRows(report[$("view").value]).find(r=>r.assignment.part_id===pid && r.damage_type===tile.name);
+                render(report);
+                update();
+            };
             $("chips").append(button);
         }
-        $("selection").textContent=kind ? "Showing all "+title(kind)+" regions on "+label+"." :
-            "Showing all detected damage on "+label+".";
+        $("maskToggle").onclick=()=>{masked=!masked;update();};
+        $("zoomToggle").onclick=()=>{full=!full;update();};
+        update();
         $("allDamage").setAttribute("aria-pressed","true");
         for (const button of $("layers").querySelectorAll("button")) button.setAttribute("aria-pressed","false");
-    } catch (err) {
-        if (token===layerRequest) {
+    } catch(err) {
+        if(token===layerRequest) {
             closePanel();
             $("photo").src=report.original_url;
             $("selection").textContent=err.message;
         }
     } finally {
-        if (token===layerRequest) $("photo").removeAttribute("aria-busy");
+        if(token===layerRequest) $("photo").removeAttribute("aria-busy");
     }
 }
 $("panelSelect").onchange=()=>{

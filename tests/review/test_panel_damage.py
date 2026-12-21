@@ -25,3 +25,18 @@ def test_masks_by_panel_and_damage():
     single=np.asarray(Image.open(BytesIO(overlay(buf.getvalue(),part,masks,'dent'))))
     assert not single[10,10].any() and single[10,45].any()
     assert color('scratch')!=color('dent')
+
+def test_tiles_are_isolated_and_aligned():
+    from src.review.panel_damage import mask_tiles
+    import base64
+    scratch=np.zeros((100,100),bool)
+    scratch[12:17,8:10]=True
+    scratch[20:25,25:30]=True
+    tiles=mask_tiles({'scratch':scratch,'dent':~scratch})
+    assert len(tiles)==2
+    for item,mask in zip(tiles,[scratch,~scratch]):
+        tile=np.asarray(Image.open(BytesIO(base64.b64decode(item['png']))))
+        x,y=item['left'],item['top']
+        rebuilt=np.zeros_like(mask)
+        rebuilt[y:y+tile.shape[0],x:x+tile.shape[1]]=tile[:,:,3]>0
+        assert np.array_equal(rebuilt,mask)

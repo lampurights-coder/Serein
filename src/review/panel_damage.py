@@ -68,3 +68,24 @@ def overlay(upright,panel,masks,kind=None):
     buf=BytesIO()
     Image.fromarray(rgb).save(buf,format="PNG",compress_level=2)
     return buf.getvalue()
+
+
+def mask_tiles(masks):
+    """Send only the cropped transparent highlights. The browser has the photo."""
+    import base64
+    result=[]
+    for name,mask in masks.items():
+        y,x=np.nonzero(mask)
+        left,top=int(x.min()),int(y.min())
+        region=mask[top:int(y.max())+1,left:int(x.max())+1]
+        tint=color(name)
+        pixels=np.zeros((*region.shape,4),dtype=np.uint8)
+        pixels[region,:3]=tuple(bytes.fromhex(tint[1:]))
+        pixels[region,3]=94
+        rim=region & ~ndimage.binary_erosion(region,iterations=max(1,round(max(region.shape)/200)))
+        pixels[rim,3]=255
+        stream=BytesIO()
+        Image.fromarray(pixels).save(stream,format="PNG")
+        result.append(dict(name=name,color=tint,left=left,top=top,
+                           png=base64.b64encode(stream.getvalue()).decode("ascii")))
+    return result

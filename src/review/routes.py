@@ -195,6 +195,15 @@ def make_router(repository, access, predictor, versions, workflow=None):
         saved = json.loads(repository.read(owner,inspection_id).snapshot_json)
         return {k:saved[k] for k in ("evidence","disposition","transform")}
 
+    @router.get("/inspections/{inspection_id}/panels/{part_id}/tiles")
+    def panel_tiles(inspection_id: str, part_id: str, owner: str=Depends(access.owner_for)):
+        from .panel_damage import panel_masks, mask_tiles
+        snapshot,_ = read_snapshot(repository.read(owner,inspection_id).snapshot_json)
+        _,masks = panel_masks(snapshot,part_id)
+        if not masks:
+            raise error(404,"no_panel_damage","No visible damage mask on this part")
+        return mask_tiles(masks)
+
     @router.get("/inspections/{inspection_id}/panels/{part_id}/damage")
     def panel_damage(inspection_id: str, part_id: str, kind: str | None=None,
                      owner: str=Depends(access.owner_for)):
