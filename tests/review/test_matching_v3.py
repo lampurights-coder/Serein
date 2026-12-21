@@ -1,0 +1,63 @@
+import numpy as np
+from src.review.evidence import observations,pack
+from src.review.assignment import assign
+from src.review.findings import build_findings
+from src.review.projections import apply
+from src.review.snapshot import repair_saved_doors
+from src.review.parts import fuse_links
+
+def test_border_and_conflict():
+    m=np.ones((20,100),bool)
+    a=m.copy()
+    a[:,55:]=False
+    for start,count in [(50,2),(30,1)]:
+        b=m.copy()
+        b[:,:start]=False
+        result=assign(m,[({"id":"A"},a),({"id":"B"},b)])
+        assert len(result)==count
+        if count==2:
+            assert [v[2] for v in result]==[.55,.50]
+        else:
+            assert result[0][0] is None
+
+def test_duplicates_keep_all_sources_and_weak_part_confidence():
+    m=np.ones((20,100),bool)
+    a=m.copy()
+    a[:,20:]=False
+    b=m.copy()
+    b[:,:2]=False
+    parts=[dict(name="hood",side="na",id=pid,mask=pack(a)) for pid in ("A","B")]
+    ev=observations("swin",[("dent",.8,b,(0,0)),("dent",.9,m,(0,0))],(100,20))
+    ev+=observations("damage_sam",[("dent",.95,m,(0,0))],(100,20))
+    rows,layers,disp=build_findings(ev,parts)
+    row,=rows
+    assert row["agreement"]=="both" and len(row["evidence_ids"])==len(disp)==3
+    assert row["assignment"]["confidence"]=="medium" and row["assignment"]["share"]==.2
+    assert all(x["links"]==[row["id"]] for x in disp)
+
+def test_consistent_names():
+    m=np.ones((20,100),bool)
+    parts=[dict(name="rear_door",side="unknown",id="A",mask=pack(m))]
+    ev=observations("swin",[(k,.98,m,(0,0)) for k in ("scratch","dent")],(100,20))
+    rows,_,_=build_findings(ev,parts)
+    local=dict(parts=parts,findings=rows,joints=[],review_queue=[])
+    def vote(fid,verdict):
+        return dict(kind="rename_part",finding_id=fid),dict(verdict=verdict,confidence="high",reason="other",part_code="front_door")
+    for votes,name in [([vote("F1","rename")],"front_door"),([vote("F1","rename"),vote("F2","keep")],"rear_door")]:
+        result=apply(local,votes,[])
+        assert result["parts"][0]["name"]==name
+        assert {r["assignment"]["name"] for r in result["findings"]}=={name}
+    assert parts[0]["name"]=="rear_door"
+
+def test_do_not_restore_glass_as_door():
+    m=np.ones((20,100),bool)
+    glass=m.copy()
+    glass[8:]=False
+    ev=observations("parts_sam",[(k,.97,m,(0,0)) for k in ("front door","rear door")]+[("rear side window",.9,glass,(0,0))],(100,20))
+    parts=fuse_links([("SAM",e["native_class"],.97,glass if "window" in e["native_class"] else m) for e in ev],ev,(100,20))
+    ev+=observations("parts_yolo",[("Left Rear Door",.97,m,(0,0))],(100,20))
+    ev+=observations("swin",[("scratch",.95,glass,(0,0))],(100,20))
+    rows,layers,_=build_findings(ev,parts)
+    snapshot=dict(local=dict(parts=parts,findings=rows,unassigned=["F1"]),layers=layers,evidence=ev,transform=dict(working=(100,20)))
+    assert not repair_saved_doors(snapshot)
+    assert rows[0]["assignment"]["part_id"] is None

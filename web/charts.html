@@ -1,0 +1,23 @@
+<script>
+async function charts(){
+ const b=dialog('Prometheus / last 30 min');
+ add(b,'small','10-second samples from the 3090. Per-image series hold the last result between requests.');
+ const cfg={serein_gpu_process_bytes:['Process memory','MiB',1/1048576],serein_gpu_util_pct:['GPU load','%',1],serein_gpu_power_w:['Power','W',1],serein_last_image_inference_seconds:['Local pipeline','ms',1000],serein_last_image_api_cost_usd:['API estimate','USD',1],serein_gpu_free_bytes:['Free VRAM','MiB',1/1048576]};
+ try{
+ let data=await get('/monitoring');
+ if(!data.series.length)add(b,'small','Waiting for the first sample');
+ for(const s of data.series){
+    const [label,u,k]=cfg[s.name];
+    const values=s.values.map(([_,v])=>v*k);
+    const fmt=v=>u==='USD'?v.toFixed(7):v.toFixed(1);
+    metric(b,label+(s.endpoint?' / '+s.endpoint:''),fmt(values.at(-1))+' '+u);
+    const c=add(b,'canvas','');c.width=840;c.height=94;c.style.cssText='width:100%;background:#f0f7fa;border-radius:9px';
+    const g=c.getContext('2d'),max=Math.max(...values,1e-10);
+    g.strokeStyle='#0d968a';g.lineWidth=3;g.beginPath();
+    for(let i=0;i<values.length;i++)g.lineTo(835-(s.values.at(-1)[0]-s.values[i][0])*830/1800,86-78*values[i]/max);
+    g.stroke();
+ }
+ }catch(err){add(b,'p',err.message)}
+}
+$('charts').onclick=charts;
+</script>

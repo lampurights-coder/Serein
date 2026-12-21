@@ -1,0 +1,297 @@
+{
+  "version": "3",
+  "inspection_id": "demo01",
+  "baseline_url": "/inspections/demo01",
+  "original_url": "/inspections/demo01/image/original",
+  "authority": "shadow",
+  "review_status": "complete",
+  "reason": null,
+  "reused": false,
+  "selected_attempt_id": "A1",
+  "attempts": [
+    {
+      "id": "A1",
+      "trigger": "automatic",
+      "state": "complete",
+      "created_at": "2026-12-20T08:00:00Z",
+      "model": "fixture",
+      "elapsed_ms": 3200,
+      "reason": null,
+      "billing": {
+        "status": "unconfirmed",
+        "estimate": {
+          "amount": "0.000350",
+          "currency": "USD"
+        },
+        "confirmed": null,
+        "usage": {
+          "input": 2000,
+          "cached_input": 0,
+          "output": 300,
+          "reasoning": 100,
+          "total": 2300
+        }
+      }
+    }
+  ],
+  "local": {
+    "findings": [
+      {
+        "id": "F1",
+        "defect_id": "D1",
+        "evidence_ids": [
+          "S1",
+          "W1"
+        ],
+        "damage_type": "scratch",
+        "agreement": "both",
+        "assignment": {
+          "part_id": "P1",
+          "name": "front_bumper",
+          "side": "na",
+          "source": "local",
+          "confidence": "high",
+          "share": 0.84
+        },
+        "damage_confidence": "high",
+        "joint_id": null,
+        "review": "unreviewed",
+        "reason": null,
+        "ownership_state": "direct"
+      },
+      {
+        "id": "F2",
+        "defect_id": "D2",
+        "evidence_ids": [
+          "S2",
+          "W2"
+        ],
+        "damage_type": "scratch",
+        "agreement": "both",
+        "assignment": {
+          "part_id": null,
+          "name": null,
+          "side": "unknown",
+          "source": "unassigned",
+          "confidence": "unknown",
+          "share": null
+        },
+        "damage_confidence": "high",
+        "joint_id": null,
+        "review": "unreviewed",
+        "reason": null,
+        "ownership_state": "unassigned"
+      },
+      {
+        "id": "M1",
+        "defect_id": "D3",
+        "evidence_ids": [
+          "W3"
+        ],
+        "damage_type": "missing_part",
+        "agreement": "swin_only",
+        "assignment": {
+          "part_id": "P3",
+          "name": "hood",
+          "side": "na",
+          "source": "local",
+          "confidence": "high",
+          "share": 0.6
+        },
+        "damage_confidence": "medium",
+        "joint_id": null,
+        "review": "unreviewed",
+        "reason": null,
+        "ownership_state": "direct"
+      }
+    ],
+    "joints": [
+      {
+        "id": "J1",
+        "part_ids": [
+          "P1",
+          "P2"
+        ],
+        "displaced_ids": [],
+        "state": "candidate",
+        "reason": "gap"
+      }
+    ],
+    "notes": [],
+    "review_queue": [
+      "M1",
+      "J1"
+    ],
+    "unassigned": [
+      "F2"
+    ],
+    "parts": [
+      {
+        "id": "P1",
+        "name": "front_bumper",
+        "side": "na",
+        "evidence_ids": [
+          "P1-mask"
+        ]
+      },
+      {
+        "id": "P2",
+        "name": "front_fender",
+        "side": "left",
+        "evidence_ids": [
+          "P2-mask"
+        ]
+      },
+      {
+        "id": "P3",
+        "name": "hood",
+        "side": "na",
+        "evidence_ids": [
+          "P3-mask"
+        ]
+      }
+    ],
+    "exclusions": []
+  },
+  "comparison": {
+    "findings": [
+      {
+        "id": "F1",
+        "defect_id": "D1",
+        "evidence_ids": [
+          "S1",
+          "W1"
+        ],
+        "damage_type": "scratch",
+        "agreement": "both",
+        "assignment": {
+          "part_id": "P1",
+          "name": "front_bumper",
+          "side": "na",
+          "source": "local",
+          "confidence": "high",
+          "share": 0.84
+        },
+        "damage_confidence": "medium",
+        "joint_id": null,
+        "review": "disputed",
+        "reason": "sticker",
+        "ownership_state": "direct"
+      },
+      {
+        "id": "F2",
+        "defect_id": "D2",
+        "evidence_ids": [
+          "S2",
+          "W2"
+        ],
+        "damage_type": "scratch",
+        "agreement": "both",
+        "assignment": {
+          "part_id": null,
+          "name": "front_fender",
+          "side": "unknown",
+          "source": "luna",
+          "confidence": "medium",
+          "share": null
+        },
+        "damage_confidence": "high",
+        "joint_id": null,
+        "review": "confirmed",
+        "reason": null,
+        "ownership_state": "unassigned"
+      },
+      {
+        "id": "M1",
+        "defect_id": "D3",
+        "evidence_ids": [
+          "W3"
+        ],
+        "damage_type": "missing_part",
+        "agreement": "swin_only",
+        "assignment": {
+          "part_id": "P3",
+          "name": "hood",
+          "side": "na",
+          "source": "local",
+          "confidence": "high",
+          "share": 0.6
+        },
+        "damage_confidence": "medium",
+        "joint_id": null,
+        "review": "note",
+        "reason": "panel_open",
+        "ownership_state": "direct"
+      },
+      {
+        "id": "F3",
+        "defect_id": "D4",
+        "evidence_ids": [
+          "P1-mask",
+          "P2-mask"
+        ],
+        "damage_type": "dislocation",
+        "agreement": "derived",
+        "assignment": {
+          "part_id": "P1",
+          "name": "front_bumper",
+          "side": "na",
+          "source": "local",
+          "confidence": "high",
+          "share": null
+        },
+        "damage_confidence": "medium",
+        "joint_id": "J1",
+        "review": "confirmed",
+        "reason": "exposed_mount",
+        "ownership_state": "unassigned"
+      }
+    ],
+    "joints": [
+      {
+        "id": "J1",
+        "part_ids": [
+          "P1",
+          "P2"
+        ],
+        "displaced_ids": [
+          "P1"
+        ],
+        "state": "verified",
+        "reason": "exposed_mount"
+      }
+    ],
+    "notes": [
+      "M1"
+    ],
+    "review_queue": [],
+    "unassigned": [],
+    "parts": [
+      {
+        "id": "P1",
+        "name": "front_bumper",
+        "side": "na",
+        "evidence_ids": [
+          "P1-mask"
+        ]
+      },
+      {
+        "id": "P2",
+        "name": "front_fender",
+        "side": "left",
+        "evidence_ids": [
+          "P2-mask"
+        ]
+      },
+      {
+        "id": "P3",
+        "name": "hood",
+        "side": "na",
+        "evidence_ids": [
+          "P3-mask"
+        ]
+      }
+    ],
+    "exclusions": []
+  }
+}

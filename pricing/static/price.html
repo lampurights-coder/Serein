@@ -1,0 +1,65 @@
+<style>
+#priceTool{border:1px solid #623cda;color:#522cb7;padding:8px 12px;border-radius:10px}
+#body .market{background:#eff7fa;border-radius:12px;padding:14px;margin:4px 0}
+#body .market a{display:block;overflow-wrap:anywhere}
+#body .market strong{display:block;font-size:19px;margin:4px 0}
+#body #carModel{width:100%;border:1px solid #aabac4;padding:11px;border-radius:10px;font:inherit}
+#body .seller{border-top:1px solid #c9d9e0;margin-top:10px;padding:10px 0 2px}
+#body .market small{margin-top:6px}
+</style>
+<script>
+const fmtPrice=n=>n==null?'Ask seller':n.toLocaleString('en-US')+' tomans';
+function pricesFor(item){
+ const b=dialog('Iranian part prices'),id=record.id;
+ if(record.mode!=='vlm-call'||record.inspection.review!=='reviewed'){
+    add(b,'p','Choose Luna review and run it first. Only retained high-agreement regions qualify.');return
+ }
+ const part=item?.part;
+ if(!part||!lines.some(x=>x.part===part&&x.high&&!x.part_review)||part==='Unassigned'){
+    add(b,'p','Select a part with high mask agreement and a reliable assignment. No lookup was made.');return
+ }
+ const partHeader=add(b,'strong',cap(part));
+ add(b,'small','Replacement part only. Excludes paint, fitting and labor.');
+ const lab=add(b,'label','Car make, model and trim');lab.htmlFor='carModel';
+ const input=add(b,'input','');input.id='carModel';input.placeholder='e.g. Peugeot 206 or پژو ۲۰۶';input.maxLength=68;input.dir='auto';
+ input.value=record.demo?'Besturn B30':sessionStorage.getItem('model-'+id)||'';
+ const button=add(b,'button','Check this part');button.className='primary';
+ const info=add(b,'small','One search at most. Matching lookups are reused for 24 hours.');
+ const out=add(b,'div','');
+ function render(r){
+   out.replaceChildren();
+   const card=add(out,'div','');card.className='market';
+   add(card,'b',r.part_fa+' / '+r.car).dir='rtl';
+   const expired=Date.now()>r.expires_at*1000;
+   add(card,'small',(expired?'Expired':r.cached?'Saved search':'New search')+' / '+new Date(r.checked_at*1000).toLocaleString());
+   if(r.status==='conflicting')add(card,'strong','Prices differ. Confirm with the seller.');
+   else if(r.estimate)add(card,'strong',(r.status==='single_listing'?'Single listing · ':'Estimate · ')+fmtPrice(r.estimate));
+   else add(card,'strong',r.status==='provider_unavailable'?'Lookup unsuccessful. No automatic retry.':'No verified current price');
+   for(const o of r.offers){
+      const block=add(card,'div','');block.className='seller';
+      const a=add(block,'a',o.site+' ↗');a.target='_blank';a.rel='noopener noreferrer';a.href=o.url;
+      add(block,'div',o.title).dir='auto';add(block,'strong',fmtPrice(o.toman));add(block,'small',o.kind)
+   }
+   for(const url of r.links){const a=add(card,'a','Unverified listing · '+new URL(url).hostname);a.href=url;a.target='_blank';a.rel='noopener noreferrer'}
+   add(card,'small','Verify the year, body style, side and availability. A price does not mean replacement is necessary.');
+ }
+ let started=false;
+ input.oninput=()=>out.replaceChildren();
+ button.onclick=async()=>{
+    const car=input.value.trim();
+    if(!car){info.textContent='Enter the car model first.';input.focus();return}
+    started=true;button.disabled=input.disabled=true;out.replaceChildren();info.textContent='Checking saved searches and Iranian listings…';
+    sessionStorage.setItem('model-'+id,car);
+    try{
+      const r=await get('/prices',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({inspection_id:id,part,car})});
+      render(r);info.textContent=r.cached?'Reused a saved search. No new charge.':'Search saved for 24 hours.';
+    }catch(error){info.textContent=error.message}
+    finally{button.disabled=input.disabled=false}
+ };
+ get('/prices/'+id).then(rs=>{
+    const r=rs.find(v=>v.part===part);
+    if(!started&&r&&!input.matches(':focus')){input.value=r.car;render(r)}
+ }).catch(()=>{info.textContent='Saved prices unavailable.'});
+}
+$('priceTool').onclick=()=>pricesFor(lines[idx]);
+</script>

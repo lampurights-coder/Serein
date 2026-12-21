@@ -1,0 +1,348 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Serein ? Vehicle inspection</title><link rel="icon" href="/logo.png">
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f6f9;color:#133348;font:15px/1.45 "Segoe UI",system-ui,sans-serif}button,input,select{font:inherit}
+button,a{cursor:pointer;text-decoration:none;color:inherit}button,select{border:0;border-radius:12px;font-weight:600;background:#edf1f6;padding:10px 16px}
+button:disabled{opacity:.55;cursor:wait}button:hover,a:hover{filter:brightness(.94)}button:focus-visible,a:focus-visible,select:focus-visible{outline:3px solid #8b75fc;outline-offset:2px}
+[hidden]{display:none!important}
+header{display:flex;justify-content:space-between;align-items:center;padding:16px 4%;gap:18px;background:#fff;border-bottom:1px solid #e1e7ee}
+.brand{display:flex;align-items:center;font-size:29px;font-weight:700;letter-spacing:-1.4px;gap:5px;color:#0a2738}
+.brand img{width:50px;height:50px;object-fit:contain;transform:scale(1.25)}
+nav,.actions,.row,footer,summary,.tabs{display:flex;gap:10px;align-items:center}nav{background:#eff3f7;border-radius:16px;padding:5px;gap:3px}
+nav button{background:transparent;color:#617184;font-size:14px}nav .selected{color:#102d44;background:white;box-shadow:0 1px 5px #1b35411c}
+.actions button{font-size:14px;background:white;border:1px solid #dbe4eb;padding:9px 14px}
+#health{display:flex;align-items:center;gap:8px}#health:before{content:'';width:9px;height:9px;border-radius:50%;background:#df955e}#health.up:before{background:#1bbb91;box-shadow:0 0 0 4px #e1f8f2}
+main{width:min(1440px,94%);margin:24px auto}
+#stage{position:relative;overflow:hidden;border-radius:26px;min-height:550px;height:clamp(560px,70vh,855px);background:#d5dce1;display:grid;grid-template-columns:minmax(0,1fr) 338px;gap:20px;padding:24px}
+#back{position:absolute;inset:-35px;background-size:cover;background-position:center;filter:blur(24px);opacity:.45}
+#viewer{display:grid;place-items:center;position:relative;overflow:hidden;min-width:0;min-height:0}
+#photo{position:absolute;width:100%;height:100%;object-fit:contain;filter:blur(3px);opacity:.9}
+#finder{position:absolute;box-shadow:inset 0 0 0 5px white,0 8px 32px #12274138;border-radius:24px;overflow:hidden;background-repeat:no-repeat;transition:left .2s,top .2s,width .2s,height .2s}
+#finder:after{content:'';position:absolute;width:20px;height:20px;left:50%;bottom:14px;border:2px solid white;box-shadow:0 0 0 2px #0002;border-radius:50%;background:#ffffffba;transform:translateX(-50%)}
+#viewer.full #photo{filter:none;opacity:1}#viewer.full #finder{display:none}
+#toggle{position:absolute;top:12px;left:14px;background:#092d3fcc;backdrop-filter:blur(12px);color:white;border:1px solid #ffffff60;border-radius:32px;white-space:nowrap;font-size:13px}
+#card{background:#0b364a;color:white;border-radius:20px;position:relative;align-self:center;max-height:100%;min-height:0;overflow:auto;box-shadow:0 18px 40px #06293936;padding:22px;scrollbar-width:thin}
+.eyebrow{font-size:11px;letter-spacing:1.6px;text-transform:uppercase;font-weight:700;color:#9ec3d7}
+#card h2{font-size:21px;letter-spacing:-.6px;margin:5px 0 15px}#summary{font-size:13px;color:#b8d3e0;margin-bottom:12px}
+#list{display:grid;gap:4px;max-height:190px;overflow:auto;scrollbar-width:thin}
+.finding{display:flex;justify-content:space-between;align-items:center;gap:8px;text-align:left;width:100%;font-size:15px;background:none;padding:9px 10px;text-transform:capitalize}
+.finding.on{background:#205168}
+.tag{display:inline-block;flex-shrink:0;border-radius:30px;text-transform:uppercase;letter-spacing:.3px;color:#523d00;font-size:10px;font-weight:800;padding:4px 10px;background:#ffe259}
+.tag.high{background:#ff7958;color:#3a1010}.tag.part{color:#0a413d;background:#96eada}
+#crop{display:block;width:100%;height:138px;object-fit:contain;background:#092b3c;margin:14px 0 10px;border-radius:10px}
+#detail{font-size:14px;line-height:1.55}#evidence{font-size:12px;color:#bed9e7;margin-top:4px}
+.move{width:100%;color:white;border-radius:26px;background:#244f62;padding:12px;margin-top:10px}
+.primary{background:#6335ed;color:white}.primary:hover{background:#5127dc}
+#foot{justify-content:space-between;padding:14px 3px;flex-wrap:wrap;color:#526d80;font-size:13px}
+#fileName{font-weight:600;color:#14364c;overflow-wrap:anywhere}.toolbar{display:flex;align-items:center;gap:16px;flex-wrap:wrap}
+.toolbar a,footer button{font-weight:600;color:#315c73;font-size:14px;background:none;padding:0}
+#config{border-top:1px solid #dae2eb;padding:14px 0}summary{cursor:pointer;color:#445e75;font-weight:600;font-size:14px}
+#config summary:before{content:'+';font-size:20px}#config[open] summary:before{content:'-'}
+.opts{display:flex;flex-wrap:wrap;gap:20px;padding:10px 0;align-items:center}
+label{font-size:13px;color:#536e81}input[type=number],select{width:110px;border:1px solid #d4dee7;padding:7px;background:white;color:#254557;border-radius:8px}
+#status{margin:0 0 14px;background:#e3edfc;padding:12px 18px;border-radius:14px}
+#status.bad{background:#ffe4d9;color:#8b361e}
+dialog{width:min(560px,94%);border:none;border-radius:22px;color:inherit;padding:25px;box-shadow:0 20px 55px #092e4435}
+dialog::backdrop{background:#08253870;backdrop-filter:blur(5px)}
+dialog .row{justify-content:space-between}dialog h2{margin:0;font-size:22px}
+#body{padding-top:20px;display:grid;gap:10px;max-height:70vh;overflow:auto}
+#body button{display:flex;align-items:center;gap:12px;text-align:left}#body img{width:70px;height:49px;object-fit:cover;border-radius:6px}
+small{font-size:13px;color:#5e7486;display:block}#body a{color:#5130ba;font-weight:600}
+.metric{display:flex;gap:12px;justify-content:space-between;border-bottom:1px solid #e4eaf0;padding:8px 0}
+#new{border:1px solid #cad8e2;border-radius:12px;padding:8px 14px}
+footer .run{background:#6136e4;color:white;border-radius:12px;padding:10px 18px}
+@media(max-width:1020px){header{flex-wrap:wrap;gap:9px;padding:10px 3%}nav{order:3;width:100%}nav button{flex:1}#stage{padding:14px;grid-template-columns:minmax(0,1fr) 300px}#card{padding:16px}}
+@media(max-width:730px){#stage{height:auto;display:block;padding:10px;border-radius:18px}#viewer{height:43vh;min-height:270px}#card{margin:10px 0 0;padding:18px}#crop{height:120px}#list{max-height:160px}main{margin:12px auto}nav button{padding:9px 3px;font-size:13px}.brand{font-size:24px}.brand img{width:40px;height:40px}.actions button{padding:8px;font-size:12px}#health{gap:5px}#health:before{width:7px;height:7px}.toolbar{gap:12px}#foot{gap:12px}}
+@media print{header nav,.actions,#toggle,.move,#config,.toolbar,#status{display:none!important}#stage{display:block;height:auto;background:white}#viewer{height:420px}#card{max-height:none;overflow:visible;background:white;color:black}#summary,#evidence,.eyebrow{color:#345}#list{max-height:none;overflow:visible}.finding.on{background:#eee}#back{display:none}}
+</style><style>
+#pricePanel{background:white;border:1px solid #dbe5ec;border-radius:18px;padding:15px 20px;margin:0 0 16px;box-shadow:0 3px 12px #17324606}
+#priceHeader{display:grid;grid-template-columns:minmax(150px,.8fr) minmax(230px,1.35fr) auto minmax(260px,1.75fr);gap:20px;align-items:center}
+#priceHeading{font-size:18px;margin:0;color:#103448;letter-spacing:-.3px}
+#targetPart{display:block;text-transform:capitalize;color:#127969;font-size:14px;margin-top:3px}
+#carModel{width:100%;background:#f9fbfd;border:1px solid #b8cad9;font:inherit;border-radius:10px;padding:10px 12px;color:inherit}
+#carModel:focus{outline:2px solid #7059eb;outline-offset:1px}
+.modelGroup label{font-weight:600;display:block;margin-bottom:4px}
+#priceCheck{align-self:end;min-height:44px}
+#priceCheck:disabled{cursor:default}
+#quote{border-left:1px solid #d9e4ec;padding-left:20px}
+#quoteValue{font-size:17px}#quoteNote{margin-top:3px}
+#priceSources{margin:10px 0 0;border-top:1px solid #e6edf2;padding-top:8px}
+#priceSources summary{font-size:14px;color:#5535b2;display:list-item}
+#offers{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr));gap:10px;margin:12px 0}
+.seller{background:#f0f6fa;border-radius:10px;padding:12px;overflow-wrap:anywhere}
+.seller a{font-weight:600;color:#5430b6;display:block}.seller strong{display:block;font-size:17px}
+#priceTool{border:1px solid #cbd9ea;padding:7px 12px;border-radius:9px}
+@media(max-width:970px){#priceHeader{grid-template-columns:1fr 1fr;gap:12px}#priceHeader .modelGroup{grid-column:1/-1;grid-row:2}#priceCheck{grid-column:1/-1;grid-row:3}#quote{border:none;padding:0}#pricePanel{padding:12px 14px}#quoteValue{font-size:14px}#quoteNote{font-size:12px}}
+@media print{#priceCheck{display:none}#priceHeader{display:block}}
+</style></head>
+<body>
+<header><div class="brand"><img src="/logo.png" alt="">Serein</div>
+<nav><button data-mode="car-damage" class="selected">Car damage</button><button data-mode="car-part">Car parts</button><button data-mode="vlm-call">Luna review</button></nav>
+<div class="actions"><button id="history">History</button><button id="health">Health</button></div></header>
+<main><div id="status" role="status" hidden></div>
+<section id="pricePanel" hidden aria-labelledby="priceHeading">
+<div id="priceHeader"><div><h2 id="priceHeading">Part prices</h2><strong id="targetPart"></strong></div>
+<div class="modelGroup"><label for="carModel">Car name, model and trim</label>
+<input type="text" id="carModel" placeholder="Peugeot 206 or پژو ۲۰۶" dir="auto" maxlength="68" autocomplete="off"></div>
+<button type="button" id="priceCheck" class="primary">Check price</button>
+<div id="quote" aria-live="polite"><strong id="quoteValue"></strong><small id="quoteNote"></small></div></div>
+<details id="priceSources" hidden><summary id="sourceSummary">Seller listings</summary><div id="offers"></div>
+<small>Replacement part only. Confirm fit and current stock with the seller. Labor and paint are excluded.</small></details>
+</section><section id="stage">
+<div id="back"></div><div id="viewer"><img id="photo" alt="Vehicle"><div id="finder"></div><button id="toggle">Show original</button></div>
+<aside id="card"><div class="eyebrow" id="source">Inspection</div><h2 id="heading">Damaged parts</h2>
+<div id="summary"></div><div id="list"></div>
+<div id="focus"><canvas id="crop"></canvas><div id="detail"></div><div id="evidence"></div></div>
+<button class="move" id="pick">Choose photo</button><button class="move primary" id="next">Next part</button>
+</aside></section>
+<footer id="foot"><div><span id="fileName"></span><div id="time"></div></div>
+<div class="toolbar"><button id="priceTool">Part prices</button><button id="monitor">Performance</button><button id="charts">Prometheus</button><a id="json" download>Report JSON</a><button id="print">Print</button><button class="run" id="run">Run inspection</button></div></footer>
+<input type="file" id="file" accept="image/jpeg,image/png,image/webp" hidden>
+<details id="config"><summary>Inspection settings</summary><div class="opts">
+<label>Parts confidence <input id="pc" type="number" min=".1" max="1" step=".01" value=".30"></label>
+<label>Damage confidence <input id="dc" type="number" min=".1" max="1" step=".01" value=".30"></label>
+<label>View prompts <select id="adaptive"><option value="balanced">Balanced</option><option value="speed">Speed</option><option value="off">Full</option></select></label>
+<label>Rotation <select id="rotation"><option value="-1">Auto</option><option value="0">Upright</option><option value="90">90&deg;</option><option value="180">180&deg;</option><option value="270">270&deg;</option></select></label>
+<label><input id="force" type="checkbox"> Allow close-up</label>
+<a href="/docs" target="_blank">API</a><a href="/metrics" target="_blank">Metrics</a><a href="/fusion" target="_blank">Detailed comparison</a>
+</div><small>Uploads and reports are saved on the 3090. Only Luna review sends photos to OpenAI. Physical severity and repair cost require an inspection.</small></details>
+</main>
+<dialog id="dialog"><div class="row"><h2 id="caption"></h2><button id="close">Close</button></div><div id="body"></div></dialog>
+<script>const $=id=>document.getElementById(id), buttons=[...document.querySelectorAll('nav button')];
+const put=(id,s)=>$(id).textContent=s, add=(parent,tag,s)=>{let n=document.createElement(tag);n.textContent=s;parent.append(n);return n};
+let mode='car-damage',record=null,photo=null,lines=[],idx=0,busy=false,url=null;
+const mib=x=>x==null?'Unavailable':Math.round(x/1048576).toLocaleString()+' MiB';
+const dollars=x=>x==null?'Unknown':x?'$'+x.toFixed(7):'$0';
+const cap=s=>s?s[0].toUpperCase()+s.slice(1):'';
+function notice(text='',bad=false){$('status').hidden=!text;$('status').classList.toggle('bad',bad);put('status',text)}
+async function get(path,opts){let res=await fetch(path,opts);let j=await res.json();if(!res.ok)throw Error(j.detail?.message|| (typeof j.detail==='string'?j.detail:'Check your settings and try again.'));return j}
+function grid(){
+ let el=$('viewer'),img=$('photo'),box=$('finder'),l=lines[idx];
+ if(!record||!l||!img.naturalWidth){box.hidden=true;return}
+ box.hidden=false;
+ const [w,h]=record.shape, scale=Math.min(el.clientWidth/w,el.clientHeight/h);
+ const W=w*scale,H=h*scale,dx=(el.clientWidth-W)/2,dy=(el.clientHeight-H)/2;
+ const [x,y,bw,bh]=l.box_xywh;
+ let ww=Math.min(W,Math.max(bw*scale*1.33,Math.min(W*.48,225)));
+ let hh=Math.min(H,Math.max(bh*scale*1.9,Math.min(H*.68,ww*1.32)));
+ let left=Math.max(0,Math.min(W-ww,(x+bw/2)*scale-ww/2)),top=Math.max(0,Math.min(H-hh,(y+bh/2)*scale-hh/2));
+ Object.assign(box.style,{left:(dx+left)+'px',top:(dy+top)+'px',width:ww+'px',height:hh+'px',backgroundImage:'url(/inspections/'+record.id+'/image/marked)',backgroundSize:W+'px '+H+'px',backgroundPosition:-left+'px '+(-top)+'px'});
+ const c=$('crop'),p=Math.max(bw,bh)*.2+10;
+ const x1=Math.max(0,x-p),y1=Math.max(0,y-p),sw=Math.min(w,x+bw+p)-x1,sh=Math.min(h,y+bh+p)-y1;
+ const k=Math.min(650/sw,430/sh);
+ c.width=Math.max(1,Math.round(sw*k));c.height=Math.max(1,Math.round(sh*k));
+ c.getContext('2d').drawImage(img,x1*img.naturalWidth/w,y1*img.naturalHeight/h,sw*img.naturalWidth/w,sh*img.naturalHeight/h,0,0,c.width,c.height)
+}
+new ResizeObserver(grid).observe($('viewer'));
+function original(on){$('viewer').classList.toggle('full',on);put('toggle',on?'Show detection':'Show original')}
+$('toggle').onclick=()=>original(!$('viewer').classList.contains('full'));
+function choose(i,reset=false,carry=''){
+ idx=i;
+ const l=lines[i];
+ $('focus').hidden=!l;$('next').hidden=lines.length<2;
+ put('next',record.mode==='car-part'?'Next part':'Next finding');
+ [...$('list').children].forEach((n,j)=>n.classList.toggle('on',i===j));
+ if(l){
+    const el=$('list').children[i];$('list').scrollTop=Math.max(0,el.offsetTop-$('list').children[0].offsetTop-40);
+    put('detail',l.damage?[cap(l.position),l.visible_area_pct==null?'Coverage unknown':(l.visible_area_pct<.1?'<0.1':l.visible_area_pct.toFixed(1))+'% of visible panel'].filter(Boolean).join(' / '):l.part);
+    put('evidence',l.damage?[(l.high?'High agreement / '+Math.round(l.iou*100)+'% mask IoU':'Medium evidence'),l.part_review?'Check part':null,l.alternatives.length?'Type uncertain':null].filter(Boolean).join(' / '):l.source);
+ }
+ original(!l);grid();refreshPrice(reset,carry)
+}
+$('next').onclick=()=>choose((idx+1)%lines.length);
+function display(r,carry=''){
+ $('priceTool').hidden=r.mode==='car-part';record=r;photo=null;idx=0;lines=[];notice();const part=r.mode==='car-part',ins=r.inspection;
+ if(part)lines=r.parts;else for(const p of ins.panels)for(const d of p.damage_types)lines.push({...d,part:p.part,high:d.evidence.some(e=>e.agreement==='High'),iou:Math.max(...d.evidence.map(e=>e.best_iou||0))});
+ put('heading',part?'Car parts':'Damaged parts');
+ put('source',[r.demo?'Example':null,part?'Parts':ins.review==='reviewed'?'Luna reviewed':'Local inspection',r.view==='off'?null:r.view].filter(Boolean).join(' / '));
+ put('summary',lines.length?(part?lines.length+' masks':ins.panels.length+' affected part'+(ins.panels.length===1?'':'s')+(ins.dismissed.length?' / '+ins.dismissed.length+' dismissed':'')):'No visible findings at this threshold.');
+ if(r.mode==='vlm-call'&&!['reviewed','empty'].includes(ins.review))notice('Luna '+ins.review.replaceAll('_',' ')+'. All local findings were retained.',true);
+ $('list').replaceChildren();
+ lines.forEach((l,i)=>{const b=add($('list'),'button','');b.className='finding';b.onclick=()=>choose(i);add(b,'span',l.part);add(b,'span',part?'Part':l.damage).className='tag '+(part?'part':l.high?'high':'')});
+ put('fileName',r.name);
+ put('time',Math.round(r.timings.inference_ms)+' ms local'+(r.usage.vlm_ms?' / '+(r.usage.vlm_ms/1000).toFixed(1)+' s Luna':'')+' / '+dollars(r.usage.cost_usd)+' API est.');
+ const path='/inspections/'+r.id;
+ $('json').href=path;$('json').download='Serein-'+r.id.slice(0,8)+'.json';
+ $('photo').onload=grid;$('photo').src=path+'/image/clean';$('back').style.backgroundImage='url('+path+'/image/clean)';
+ $('toggle').hidden=!lines.length;$('monitor').hidden=$('json').hidden=$('print').hidden=false;
+ choose(0,true,carry);$('card').scrollTop=0;
+}
+function configure(m){
+ mode=m;if(window.refreshPrice)window.refreshPrice();buttons.forEach(b=>{b.classList.toggle('selected',m===b.dataset.mode);b.setAttribute('aria-pressed',String(m===b.dataset.mode))});
+ put('run',m==='vlm-call'?'Run with Luna':m==='car-part'?'Find parts':'Find damage');
+ notice(m==='vlm-call'?'Run with Luna sends the photo and labeled overlay to OpenAI for one paid review.':'')
+}
+buttons.forEach(b=>b.onclick=()=>configure(b.dataset.mode));
+$('pick').onclick=()=>$('file').click();
+$('file').onchange=ev=>{
+ const f=ev.target.files[0];ev.target.value='';if(!f)return;
+ if(f.size>16777216)return notice('Please choose a file under 16 MiB.',true);
+ if(url)URL.revokeObjectURL(url);
+ $('priceTool').hidden=true;photo=f;record=null;lines=[];if(!modelEdited)modelField.value='';url=URL.createObjectURL(f);
+ $('photo').src=url;$('back').style.backgroundImage='url('+url+')';original(true);
+ $('list').replaceChildren();
+ for(let id of ['focus','monitor','json','print','next','toggle'])$(id).hidden=true;
+ put('fileName',f.name);put('time','Ready');put('heading','Inspect this photo');put('source','New inspection');
+ put('summary','Choose a mode above and run the inspection.');configure(mode)
+};
+$('run').onclick=async()=>{
+ if(busy)return;
+ if(!photo&&!record)return $('file').click();
+ if(!['dc','pc'].every(id=>$(id).reportValidity()&&$(id).value))return;
+ busy=true;const all=[...document.querySelectorAll('button, input, select')];all.forEach(el=>el.disabled=true);
+ const t=Date.now();const tick=()=>notice((mode==='vlm-call'?'Inspecting with Luna':'Inspecting on RTX 3090')+' / '+((Date.now()-t)/1000).toFixed(1)+' s');
+ tick();const interval=setInterval(tick,250);
+ try{
+    const form=new FormData();
+    if(photo)form.append('file',photo);
+    else{
+        const res=await fetch('/inspections/'+record.id+'/image/original');
+        if(!res.ok)throw Error('Original unavailable');
+        form.append('file',await res.blob(),record.name)
+    }
+    for(const [k,v] of Object.entries({damage_conf:$('dc').value,parts_conf:$('pc').value,adaptive:$('adaptive').value,rotation:$('rotation').value,force:$('force').checked}))form.append(k,String(v));
+    display(await get('/'+mode,{method:'POST',body:form}),modelField.value.trim())
+ }catch(e){notice(e.message,true)}finally{clearInterval(interval);busy=false;all.forEach(el=>el.disabled=false);modelField.disabled=pricing;updateQuoteButton()}
+};
+function dialog(title){put('caption',title);$('body').replaceChildren();$('dialog').showModal();return $('body')}
+$('close').onclick=()=>$('dialog').close();
+$('history').onclick=async()=>{
+ const b=dialog('Recent inspections');
+ for(const h of await get('/inspections')){
+    let row=add(b,'button','');add(row,'img','').src='/inspections/'+h.id+'/image/clean';
+    let inner=add(row,'div',h.name);add(inner,'small',new Date(h.created).toLocaleString()+' / '+h.mode);
+    row.onclick=async()=>{const r=await get('/inspections/'+h.id);$('dialog').close();display(r)}
+ }
+};
+function metric(b,key,v){let row=add(b,'div','');row.className='metric';add(row,'span',key);add(row,'strong',v)}
+$('health').onclick=async()=>{
+ const b=dialog('Service health');try{
+ const h=await get('/health'),g=h.gpu_live;
+ metric(b,'RTX 3090',h.ready?'Ready':'Starting');metric(b,'Serein VRAM',mib(g.process_bytes));metric(b,'GPU free',mib(g.free_bytes));
+ metric(b,'GPU load',g.util_pct+'%');metric(b,'Power',Math.round(g.power_w)+' W');metric(b,'Luna',h.luna_configured?'Configured on server':'Not configured');
+ for(const [k,v] of [['FastAPI endpoints','/docs'],['Prometheus metrics','/metrics'],['Settings','/config']])add(b,'a',k).href=v
+ }catch(e){add(b,'p',e.message)}
+};
+$('monitor').onclick=()=>{
+ let b=dialog('Image performance'),r=record;
+ for(let k of ['inference_ms','sam','yolo','swin','sam_damage','vlm','postprocess','total']){
+    if(r.timings[k]!=null)metric(b,({inference_ms:'Local pipeline',sam:'SAM parts',swin:'Swin-L',sam_damage:'SAM damage',yolo:'YOLO',vlm:'Luna',total:'Processing total',postprocess:'Report + rendering'})[k],r.timings[k].toFixed(1)+' ms')
+ }
+ metric(b,'Peak process VRAM',mib(r.gpu.peak_process_bytes));metric(b,'Peak GPU memory',mib(r.gpu.peak_device_bytes));
+ if(r.gpu.energy_j!=null)metric(b,'Device energy',r.gpu.energy_j.toFixed(1)+' J');
+ metric(b,'Input / output tokens',(r.usage.input_tokens||0)+' / '+(r.usage.output_tokens||0));
+ metric(b,'Estimated API cost',dollars(r.usage.cost_usd));
+ add(b,'small','Peak memory is sampled during local inference. Device measurements include other GPU clients. API cost excludes electricity and hosting.')
+};
+$('print').onclick=()=>window.print();
+get('/health').then(h=>$('health').classList.toggle('up',h.ready)).catch(()=>notice('Server unavailable',true));
+configure(location.hash==='#prices'?'vlm-call':mode);get('/demo').then(r=>{if(!photo&&!record)display(r)}).catch(e=>notice(e.message,true));
+</script><script>
+async function charts(){
+ const b=dialog('Prometheus / last 30 min');
+ add(b,'small','10-second samples from the 3090. Per-image series hold the last result between requests.');
+ const cfg={serein_gpu_process_bytes:['Process memory','MiB',1/1048576],serein_gpu_util_pct:['GPU load','%',1],serein_gpu_power_w:['Power','W',1],serein_last_image_inference_seconds:['Local pipeline','ms',1000],serein_last_image_api_cost_usd:['API estimate','USD',1],serein_gpu_free_bytes:['Free VRAM','MiB',1/1048576]};
+ try{
+ let data=await get('/monitoring');
+ if(!data.series.length)add(b,'small','Waiting for the first sample');
+ for(const s of data.series){
+    const [label,u,k]=cfg[s.name];
+    const values=s.values.map(([_,v])=>v*k);
+    const fmt=v=>u==='USD'?v.toFixed(7):v.toFixed(1);
+    metric(b,label+(s.endpoint?' / '+s.endpoint:''),fmt(values.at(-1))+' '+u);
+    const c=add(b,'canvas','');c.width=840;c.height=94;c.style.cssText='width:100%;background:#f0f7fa;border-radius:9px';
+    const g=c.getContext('2d'),max=Math.max(...values,1e-10);
+    g.strokeStyle='#0d968a';g.lineWidth=3;g.beginPath();
+    for(let i=0;i<values.length;i++)g.lineTo(835-(s.values.at(-1)[0]-s.values[i][0])*830/1800,86-78*values[i]/max);
+    g.stroke();
+ }
+ }catch(err){add(b,'p',err.message)}
+}
+$('charts').onclick=charts;
+</script><script>
+let priceVersion=0,pricing=false,modelEdited=false;
+const modelField=$('carModel'),quoteBtn=$('priceCheck');
+const toman=n=>n==null?'Ask seller':n.toLocaleString('en-US')+' tomans';
+function priceMessage(title,note){
+ put('quoteValue',title);put('quoteNote',note);
+ $('priceSources').hidden=true;$('priceSources').open=false;$('offers').replaceChildren()
+}
+function updateQuoteButton(){
+ quoteBtn.disabled=pricing||busy||!modelField.value.trim()||quoteBtn.dataset.ready!=='yes';
+}
+function showPrice(r){
+ const vals=r.offers.map(o=>o.toman).filter(n=>n>0);
+ const expired=Date.now()>=r.expires_at*1000;
+ let value=r.estimate?toman(r.estimate):'No verified price',note='Verify availability with the seller.';
+ if(r.status==='conflicting'&&vals.length){
+    value=Math.min(...vals).toLocaleString('en-US')+' – '+toman(Math.max(...vals));
+    note='Seller prices disagree. No single estimate.'
+ }else if(r.status==='single_listing')note='One advertised offer. Confirm fit and stock.';
+ else if(r.status==='provider_unavailable')note='Lookup failed. No automatic retry.';
+ else if(r.status==='estimated')note='Median of matching offers, excluding labor.';
+ priceMessage((expired?'Expired · ':'')+value,(r.cached?'Saved · ':'')+note);
+ for(const o of r.offers){
+    const div=add($('offers'),'div','');div.className='seller';
+    const a=add(div,'a',o.site+' ↗');a.href=o.url;a.target='_blank';a.rel='noopener noreferrer';
+    add(div,'div',o.title).dir='auto';add(div,'strong',toman(o.toman));add(div,'small',o.kind)
+ }
+ for(const u of r.links){
+   const a=add($('offers'),'a','Unverified listing · '+new URL(u).hostname);a.href=u;a.target='_blank';a.rel='noopener noreferrer'
+ }
+ $('priceSources').hidden=!$('offers').children.length;
+ put('sourceSummary','Seller listings · '+r.part_fa+' · '+r.car+' · '+new Date(r.checked_at*1000).toLocaleDateString());
+}
+function refreshPrice(reset=false,carry=''){
+ const version=++priceVersion,r=record,l=lines[idx],part=l?.part;
+ const reviewed=r?.mode==='vlm-call'&&r.inspection?.review==='reviewed';
+ $('pricePanel').hidden=mode!=='vlm-call'&&!reviewed;
+ if(reset){
+    modelField.value=carry||(r?sessionStorage.getItem('model-'+r.id)||'':'');
+    modelEdited=!!modelField.value;
+    if(carry&&r)sessionStorage.setItem('model-'+r.id,carry);
+ }
+ put('targetPart',part&&l.damage?part:'Iranian sellers');
+ const sideMissing=/^(headlight|tail light|front door|rear door|front fender|rear quarter panel|side mirror|front fog lamp|rear fog lamp|rocker panel|front side window|rear side window)$/i.test(part||'');
+ const eligible=reviewed&&part&&part!=='Unassigned'&&lines.some(x=>x.part===part&&x.high&&!x.part_review)&&!sideMissing;
+ quoteBtn.dataset.ready=eligible?'yes':'no';
+ updateQuoteButton();
+ if(!reviewed){priceMessage('Luna review required','Enter a car name, then run Luna. Only high-agreement findings qualify.');return}
+ if(!eligible){priceMessage('No price lookup',sideMissing?'Left or right side is unknown.':'Select a high-agreement finding with a verified part.');return}
+ priceMessage('Replacement part only','Check price searches Iranian sellers. Matching searches are saved for 24 hours.');
+ get('/prices/'+r.id).then(list=>{
+   if(version!==priceVersion||pricing)return;
+   const entry=list.find(x=>x.part===part&&(!modelEdited||x.car===modelField.value.trim()));
+   if(entry){
+     if(!modelEdited)modelField.value=entry.car;
+     updateQuoteButton();showPrice(entry)
+   }else if(!modelEdited&&!modelField.value&&list.length){
+     modelField.value=list[0].car;updateQuoteButton()
+   }
+ }).catch(()=>{if(version===priceVersion)priceMessage('Saved prices unavailable','Check the pricing service before searching.')})
+}
+modelField.oninput=()=>{
+ ++priceVersion;modelEdited=true;
+ if(record)sessionStorage.setItem('model-'+record.id,modelField.value);
+ if(quoteBtn.dataset.ready==='yes')priceMessage('Car name changed','Choose Check price to look up this model. No automatic search.');
+ updateQuoteButton()
+};
+quoteBtn.onclick=async()=>{
+ if(quoteBtn.disabled||pricing)return;
+ const car=modelField.value.trim(),id=record.id,part=lines[idx].part,version=++priceVersion;
+ pricing=true;modelField.disabled=true;updateQuoteButton();put('priceCheck','Checking…');
+ priceMessage('Checking prices','Looking for saved results and matching Iranian listings.');
+ try{
+   const r=await get('/prices',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({inspection_id:id,part,car})});
+   if(version===priceVersion){modelField.value=r.car;modelEdited=true;sessionStorage.setItem('model-'+id,r.car);showPrice(r)}
+ }catch(e){if(version===priceVersion)priceMessage('Price unavailable',e.message)}
+ finally{pricing=false;modelField.disabled=busy;put('priceCheck','Check price');updateQuoteButton();if(version!==priceVersion)refreshPrice()}
+};
+$('priceTool').onclick=()=>{
+ if($('pricePanel').hidden)configure('vlm-call');
+ $('pricePanel').scrollIntoView({block:'center'});modelField.focus({preventScroll:true})
+};
+$('priceTool').hidden=true;
+refreshPrice();
+</script></body></html>

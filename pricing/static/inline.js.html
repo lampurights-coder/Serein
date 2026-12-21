@@ -1,0 +1,85 @@
+<script>
+let priceVersion=0,pricing=false,modelEdited=false;
+const modelField=$('carModel'),quoteBtn=$('priceCheck');
+const toman=n=>n==null?'Ask seller':n.toLocaleString('en-US')+' tomans';
+function priceMessage(title,note){
+ put('quoteValue',title);put('quoteNote',note);
+ $('priceSources').hidden=true;$('priceSources').open=false;$('offers').replaceChildren()
+}
+function updateQuoteButton(){
+ quoteBtn.disabled=pricing||busy||!modelField.value.trim()||quoteBtn.dataset.ready!=='yes';
+}
+function showPrice(r){
+ const vals=r.offers.map(o=>o.toman).filter(n=>n>0);
+ const expired=Date.now()>=r.expires_at*1000;
+ let value=r.estimate?toman(r.estimate):'No verified price',note='Verify availability with the seller.';
+ if(r.status==='conflicting'&&vals.length){
+    value=Math.min(...vals).toLocaleString('en-US')+' – '+toman(Math.max(...vals));
+    note='Seller prices disagree. No single estimate.'
+ }else if(r.status==='single_listing')note='One advertised offer. Confirm fit and stock.';
+ else if(r.status==='provider_unavailable')note='Lookup failed. No automatic retry.';
+ else if(r.status==='estimated')note='Median of matching offers, excluding labor.';
+ priceMessage((expired?'Expired · ':'')+value,(r.cached?'Saved · ':'')+note);
+ for(const o of r.offers){
+    const div=add($('offers'),'div','');div.className='seller';
+    const a=add(div,'a',o.site+' ↗');a.href=o.url;a.target='_blank';a.rel='noopener noreferrer';
+    add(div,'div',o.title).dir='auto';add(div,'strong',toman(o.toman));add(div,'small',o.kind)
+ }
+ for(const u of r.links){
+   const a=add($('offers'),'a','Unverified listing · '+new URL(u).hostname);a.href=u;a.target='_blank';a.rel='noopener noreferrer'
+ }
+ $('priceSources').hidden=!$('offers').children.length;
+ put('sourceSummary','Seller listings · '+r.part_fa+' · '+r.car+' · '+new Date(r.checked_at*1000).toLocaleDateString());
+}
+function refreshPrice(reset=false,carry=''){
+ const version=++priceVersion,r=record,l=lines[idx],part=l?.part;
+ const reviewed=r?.mode==='vlm-call'&&r.inspection?.review==='reviewed';
+ $('pricePanel').hidden=mode!=='vlm-call'&&!reviewed;
+ if(reset){
+    modelField.value=carry||(r?sessionStorage.getItem('model-'+r.id)||'':'');
+    modelEdited=!!modelField.value;
+    if(carry&&r)sessionStorage.setItem('model-'+r.id,carry);
+ }
+ put('targetPart',part&&l.damage?part:'Iranian sellers');
+ const sideMissing=/^(headlight|tail light|front door|rear door|front fender|rear quarter panel|side mirror|front fog lamp|rear fog lamp|rocker panel|front side window|rear side window)$/i.test(part||'');
+ const eligible=reviewed&&part&&part!=='Unassigned'&&lines.some(x=>x.part===part&&x.high&&!x.part_review)&&!sideMissing;
+ quoteBtn.dataset.ready=eligible?'yes':'no';
+ updateQuoteButton();
+ if(!reviewed){priceMessage('Luna review required','Enter a car name, then run Luna. Only high-agreement findings qualify.');return}
+ if(!eligible){priceMessage('No price lookup',sideMissing?'Left or right side is unknown.':'Select a high-agreement finding with a verified part.');return}
+ priceMessage('Replacement part only','Check price searches Iranian sellers. Matching searches are saved for 24 hours.');
+ get('/prices/'+r.id).then(list=>{
+   if(version!==priceVersion||pricing)return;
+   const entry=list.find(x=>x.part===part&&(!modelEdited||x.car===modelField.value.trim()));
+   if(entry){
+     if(!modelEdited)modelField.value=entry.car;
+     updateQuoteButton();showPrice(entry)
+   }else if(!modelEdited&&!modelField.value&&list.length){
+     modelField.value=list[0].car;updateQuoteButton()
+   }
+ }).catch(()=>{if(version===priceVersion)priceMessage('Saved prices unavailable','Check the pricing service before searching.')})
+}
+modelField.oninput=()=>{
+ ++priceVersion;modelEdited=true;
+ if(record)sessionStorage.setItem('model-'+record.id,modelField.value);
+ if(quoteBtn.dataset.ready==='yes')priceMessage('Car name changed','Choose Check price to look up this model. No automatic search.');
+ updateQuoteButton()
+};
+quoteBtn.onclick=async()=>{
+ if(quoteBtn.disabled||pricing)return;
+ const car=modelField.value.trim(),id=record.id,part=lines[idx].part,version=++priceVersion;
+ pricing=true;modelField.disabled=true;updateQuoteButton();put('priceCheck','Checking…');
+ priceMessage('Checking prices','Looking for saved results and matching Iranian listings.');
+ try{
+   const r=await get('/prices',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({inspection_id:id,part,car})});
+   if(version===priceVersion){modelField.value=r.car;modelEdited=true;sessionStorage.setItem('model-'+id,r.car);showPrice(r)}
+ }catch(e){if(version===priceVersion)priceMessage('Price unavailable',e.message)}
+ finally{pricing=false;modelField.disabled=busy;put('priceCheck','Check price');updateQuoteButton();if(version!==priceVersion)refreshPrice()}
+};
+$('priceTool').onclick=()=>{
+ if($('pricePanel').hidden)configure('vlm-call');
+ $('pricePanel').scrollIntoView({block:'center'});modelField.focus({preventScroll:true})
+};
+$('priceTool').hidden=true;
+refreshPrice();
+</script>

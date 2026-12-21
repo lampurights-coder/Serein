@@ -1,0 +1,21 @@
+<style>
+#pricePanel{background:white;border:1px solid #dbe5ec;border-radius:18px;padding:15px 20px;margin:0 0 16px;box-shadow:0 3px 12px #17324606}
+#priceHeader{display:grid;grid-template-columns:minmax(150px,.8fr) minmax(230px,1.35fr) auto minmax(260px,1.75fr);gap:20px;align-items:center}
+#priceHeading{font-size:18px;margin:0;color:#103448;letter-spacing:-.3px}
+#targetPart{display:block;text-transform:capitalize;color:#127969;font-size:14px;margin-top:3px}
+#carModel{width:100%;background:#f9fbfd;border:1px solid #b8cad9;font:inherit;border-radius:10px;padding:10px 12px;color:inherit}
+#carModel:focus{outline:2px solid #7059eb;outline-offset:1px}
+.modelGroup label{font-weight:600;display:block;margin-bottom:4px}
+#priceCheck{align-self:end;min-height:44px}
+#priceCheck:disabled{cursor:default}
+#quote{border-left:1px solid #d9e4ec;padding-left:20px}
+#quoteValue{font-size:17px}#quoteNote{margin-top:3px}
+#priceSources{margin:10px 0 0;border-top:1px solid #e6edf2;padding-top:8px}
+#priceSources summary{font-size:14px;color:#5535b2;display:list-item}
+#offers{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr));gap:10px;margin:12px 0}
+.seller{background:#f0f6fa;border-radius:10px;padding:12px;overflow-wrap:anywhere}
+.seller a{font-weight:600;color:#5430b6;display:block}.seller strong{display:block;font-size:17px}
+#priceTool{border:1px solid #cbd9ea;padding:7px 12px;border-radius:9px}
+@media(max-width:970px){#priceHeader{grid-template-columns:1fr 1fr;gap:12px}#priceHeader .modelGroup{grid-column:1/-1;grid-row:2}#priceCheck{grid-column:1/-1;grid-row:3}#quote{border:none;padding:0}#pricePanel{padding:12px 14px}#quoteValue{font-size:14px}#quoteNote{font-size:12px}}
+@media print{#priceCheck{display:none}#priceHeader{display:block}}
+</style>

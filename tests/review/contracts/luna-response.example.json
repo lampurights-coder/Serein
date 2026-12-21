@@ -1,0 +1,49 @@
+{
+  "answers": [
+    {
+      "target_id": "T1",
+      "kind": "damage",
+      "verdict": "dispute",
+      "confidence": "high",
+      "part_code": null,
+      "displaced": "na",
+      "reason": "sticker"
+    },
+    {
+      "target_id": "T2",
+      "kind": "assign_part",
+      "verdict": "assign",
+      "confidence": "medium",
+      "part_code": "front_fender",
+      "displaced": "na",
+      "reason": "none"
+    },
+    {
+      "target_id": "T3",
+      "kind": "joint",
+      "verdict": "present",
+      "confidence": "medium",
+      "part_code": null,
+      "displaced": "a",
+      "reason": "exposed_mount"
+    },
+    {
+      "target_id": "T4",
+      "kind": "missing",
+      "verdict": "open",
+      "confidence": "high",
+      "part_code": null,
+      "displaced": "na",
+      "reason": "panel_open"
+    },
+    {
+      "target_id": "T5",
+      "kind": "damage",
+      "verdict": "visible",
+      "confidence": "high",
+      "part_code": null,
+      "displaced": "na",
+      "reason": "none"
+    }
+  ]
+}

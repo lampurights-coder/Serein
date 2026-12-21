@@ -1,0 +1,101 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "answers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "target_id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "damage",
+              "assign_part",
+              "rename_part",
+              "joint",
+              "missing"
+            ]
+          },
+          "verdict": {
+            "type": "string",
+            "enum": [
+              "visible",
+              "dispute",
+              "unclear",
+              "keep",
+              "assign",
+              "rename",
+              "present",
+              "absent",
+              "missing",
+              "open",
+              "occluded",
+              "out_of_frame",
+              "no_fitment_evidence"
+            ]
+          },
+          "confidence": {
+            "type": "string",
+            "enum": [
+              "high",
+              "medium",
+              "unknown"
+            ]
+          },
+          "part_code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "displaced": {
+            "type": "string",
+            "enum": [
+              "a",
+              "b",
+              "both",
+              "unclear",
+              "na"
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "sticker",
+              "reflection",
+              "seam",
+              "trim",
+              "background",
+              "occlusion",
+              "poor_view",
+              "visible_gap",
+              "exposed_mount",
+              "hanging",
+              "panel_open",
+              "empty_mount",
+              "other",
+              "none"
+            ]
+          }
+        },
+        "required": [
+          "target_id",
+          "kind",
+          "verdict",
+          "confidence",
+          "part_code",
+          "displaced",
+          "reason"
+        ]
+      }
+    }
+  },
+  "required": [
+    "answers"
+  ]
+}

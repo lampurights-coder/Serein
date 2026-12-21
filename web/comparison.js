@@ -1,0 +1,344 @@
+"use strict";
+const $ = id => document.getElementById(id);
+const upload = $("upload");
+let report, selected, csrf, pendingPreview, generation = 0;
+const query = new URLSearchParams(location.search);
+const inspectionFromLink = query.get("inspection");
+const photoFromLink = query.get("photo");
+const sourceFromLink = query.get("source");
+const validId = id => /^[a-f0-9]{32}$/.test(id || "");
+const guide = "Select a finding to see its mask.";
+const active = value => ["queued", "running"].includes(value?.review_status);
+const title = text => (text || "").replaceAll("_", " ");
+function status(message, error = false) {
+    $("status").textContent = message;
+    $("status").toggleAttribute("data-error", error);
+}
+async function fetchJson(url, options) {
+    const response = await fetch(url, options);
+    const body = await response.json();
+    if (!response.ok) {
+        throw Object.assign(Error(body.detail?.message || "Request failed (" + response.status + ")"),
+                            {httpStatus:response.status});
+    }
+    return body;
+}
+const reportUrl = () => "/v3/inspections/" + encodeURIComponent(report.inspection_id);
+function render(value) {
+    report = value;
+    $("result").hidden = false;
+    $("baseline").href = value.baseline_url;
+    if (!$("photo").hasAttribute("src")) $("photo").src = value.original_url;
+    $("view").options[1].disabled = !value.comparison;
+    if (!value.comparison) $("view").value = "local";
+    const shown = value[$("view").value];
+    for (const button of $("layers").querySelectorAll("button:not([data-layer=original])")) {
+        button.disabled = !selected;
+    }
+    const parts = Object.fromEntries(shown.parts.map(p => [p.id, p]));
+    const rows = shown.findings.map(row => {
+        const pick = document.createElement("button");
+        const name = title(row.assignment.name) || "Unassigned";
+        const verdict = {confirmed:"Luna confirmed",disputed:"Luna disagrees",
+            inconclusive:"Luna inconclusive",note:"Luna note",unreviewed:row.reason==="budget" ?
+                "Kept local" : "Luna verdict unavailable"}[row.review];
+        const note = $("view").value === "comparison" && verdict ? " \u00b7 " + verdict :
+            row.assignment.source === "luna" ? " \u00b7 Assigned by Luna (Medium)" :
+            row.ownership_state === "edge_supported" ? " \u00b7 Edge-supported" : "";
+        pick.textContent = name + " \u00b7 " + title(row.damage_type) + " \u00b7 " + row.damage_confidence + note;
+        pick.setAttribute("aria-pressed", String(selected?.id === row.id));
+        pick.onclick = () => {
+            selected = row;
+            $("selection").textContent = row.assignment.share === null ? "Overlap unavailable" :
+                (row.assignment.share * 100).toFixed(1) + "% of the original connected defect overlaps this part";
+            if (row.assignment.name) $("selection").textContent += " \u00b7 Part confidence " + row.assignment.confidence;
+            if (row.reason) $("selection").textContent += " \u00b7 " + title(row.reason);
+            render(report);
+            showLayer("damage").catch(err => status(err.message, true));
+        };
+        return pick;
+    });
+    for (const joint of shown.joints) {
+        const detail = document.createElement("p");
+        detail.textContent = joint.part_ids.map(id => title(parts[id]?.name || id) +
+            (joint.displaced_ids.includes(id) ? " (displaced)" : joint.state === "verified" ? " (involved)" : ""))
+            .join(" \u00b7 ") + " \u00b7 " + title(joint.reason);
+        rows.push(detail);
+    }
+    for (const entry of shown.exclusions) {
+        const detail = document.createElement("p");
+        detail.textContent = "Excluded observation \u00b7 " + entry.reason;
+        rows.push(detail);
+    }
+    $("rows").replaceChildren(...rows);
+    if (!rows.length) $("rows").textContent = "No damage findings";
+    $("attempts").replaceChildren(...value.attempts.map(attempt => {
+        const button = document.createElement("button");
+        const charge = attempt.billing?.confirmed;
+        button.textContent = new Date(attempt.created_at).toLocaleString() + " \u00b7 " + title(attempt.state) +
+            (charge ? " \u00b7 " + charge.amount + " " + charge.currency :
+                attempt.billing ? " \u00b7 Charge unconfirmed" : "");
+        if (attempt.billing?.estimate) button.textContent += " \u00b7 Estimate " +
+            attempt.billing.estimate.amount + " " + attempt.billing.estimate.currency;
+        button.onclick = async () => {
+            try {
+                selected = null;
+                $("photo").src = report.original_url;
+                const result = await fetchJson(reviewUrl(report.inspection_id,attempt.id),{cache:"no-store"});
+                await follow(result,++generation);
+            } catch (err) {status(err.message, true);}
+        };
+        return button;
+    }));
+
+}
+async function showLayer(layer) {
+    if (!report) return;
+    if (layer === "original") $("photo").src = report.original_url;
+    else if (selected) {
+        const query = new URLSearchParams({layer,view:$("view").value});
+        if (report.selected_attempt_id) query.set("attempt_id",report.selected_attempt_id);
+        const response = await fetch(reportUrl() + "/findings/" + encodeURIComponent(selected.id) + "/image?" + query);
+        if (response.status === 204) {
+            $("selection").textContent = layer === "intersection" ? "Overlap unavailable" : "Layer unavailable";
+            return;
+        }
+        if (!response.ok) throw Error("The selected layer could not be loaded");
+        const blob = URL.createObjectURL(await response.blob());
+        $("photo").addEventListener("load", () => URL.revokeObjectURL(blob), {once:true});
+        $("photo").src = blob;
+    }
+    for (const button of $("layers").querySelectorAll("button")) {
+        button.setAttribute("aria-pressed", String(button.dataset.layer === layer));
+    }
+}
+function reviewUrl(inspection, attempt) {
+    const path = "/v3/inspections/" + encodeURIComponent(inspection);
+    return attempt ? path + "?attempt_id=" + encodeURIComponent(attempt) : path;
+}
+
+function reviewMessage(result) {
+    if (result.comparison) {
+        const counts = result.comparison.findings.reduce((tally,row) => {
+            const key = row.review === "unreviewed" && row.reason === "budget" ? "local" : row.review;
+            tally[key] = (tally[key] || 0) + 1;
+            return tally;
+        },{});
+        const summary = Object.entries({
+            confirmed:"confirmed",disputed:"flagged",inconclusive:"inconclusive",
+            note:"with notes",local:"kept local",unreviewed:"without a verdict"
+        }).filter(([key]) => counts[key]).map(([key,label]) => counts[key] + " " + label);
+        return ["Luna finished",...summary].join(" \u00b7 ");
+    }
+    const messages = {
+        local_only:"Local findings ready",
+        preview_required:"Local findings ready. Run Luna to preview the review.",
+        no_eligible_damage:"No damage findings for Luna to review",
+        external_review_disabled:"Luna review is disabled",
+        incomplete_answers:"Luna returned no usable verdicts. Your local findings are available.",
+        unreadable_review:"Luna returned an incomplete response. Your local findings are available.",
+        transport_unknown:"The provider outcome could not be confirmed. Check the review history for billing.",
+        provider_error:"OpenAI returned an error. Your local findings are available.",
+        provider_limited:"OpenAI is rate limiting reviews. Your local findings are available."
+    };
+    return messages[result.reason] || title(result.reason || result.review_status);
+}
+
+async function follow(result, token, showComparison=true) {
+    if (generation !== token) return;
+    $("checkLuna").hidden = true;
+    render(result);
+    const url = reviewUrl(result.inspection_id,result.selected_attempt_id);
+    const started = Date.parse(result.attempts.find(a => a.id === result.selected_attempt_id)?.created_at) || Date.now();
+    const deadline = Date.now() + 120000;
+    let failures = 0;
+    while (active(result) && generation === token && Date.now() < deadline) {
+        const seconds = Math.max(0,Math.floor((Date.now()-started)/1000));
+        const activity = result.review_status==="queued" ? "Luna review queued" : "Luna reviewing";
+        status((failures ? "Reconnecting to check Luna" : activity) + " \u00b7 " + seconds + " s");
+        await new Promise(resolve => setTimeout(resolve,failures ? 2000 : 1000));
+        if (generation !== token) return;
+        try {
+            const latest = await fetchJson(url,{cache:"no-store",signal:AbortSignal.timeout(7000)});
+            if (generation !== token) return;
+            if (latest.review_status !== result.review_status) render(latest);
+            result = latest;
+            failures = 0;
+        } catch (err) {
+            if (generation !== token) return;
+            if (err.httpStatus === 401 || err.httpStatus === 403) {
+                status("Sign in again to check this Luna review.",true);
+                $("signIn").hidden = false;
+                return;
+            }
+            failures += 1;
+        }
+    }
+    if (generation !== token) return;
+    if (active(result)) {
+        status("The Luna result is taking longer than expected. Check the existing review below.");
+        $("checkLuna").hidden = false;
+        return;
+    }
+    if (showComparison && result.comparison) {
+        $("view").value = "comparison";
+        $("view").onchange();
+    }
+    status(reviewMessage(result));
+}
+$("checkLuna").onclick = async () => {
+    if (!report) return;
+    const token = ++generation;
+    try {
+        await follow(await fetchJson(reviewUrl(report.inspection_id,report.selected_attempt_id),
+                                    {cache:"no-store",signal:AbortSignal.timeout(7000)}),token);
+    } catch (err) { status(err.message,true); }
+};
+async function inspectPhoto(file, preview, settings={}) {
+    const token = ++generation;
+    try {
+        status("Inspecting photo");
+        $("runLuna").disabled = $("inspectLocal").disabled = true;
+        if ($("lunaDialog").open) $("lunaDialog").close();
+        selected = null;
+        $("selection").textContent = guide;
+        $("photo").removeAttribute("src");
+        const body = new FormData();
+        body.set("file",file);
+        body.set("review_mode",preview ? "auto" : "local");
+        for (const [name, value] of Object.entries(settings)) body.set(name,value);
+        const result = await fetchJson("/v3/inspections",{method:"POST",headers:{"X-Serein-CSRF":csrf},body});
+        if (generation !== token) return;
+        history.replaceState(null,"","/serein/compare?inspection=" + result.inspection_id);
+        await follow(result,token,preview);
+        if (preview && generation === token) await openPreview();
+    } catch (err) {
+        status(err.message,true);
+    } finally {
+        $("runLuna").disabled = $("inspectLocal").disabled = false;
+    }
+}
+
+async function enter(session) {
+    csrf = session.csrf;
+    $("login").reset();
+    $("signIn").hidden = true;
+    $("controls").hidden = false;
+    status("");
+    if (validId(inspectionFromLink)) {
+        await follow(await fetchJson("/v3/inspections/" + inspectionFromLink), ++generation);
+    } else if (validId(photoFromLink) || validId(sourceFromLink)) {
+        let file,settings;
+        if (validId(photoFromLink)) {
+            const pending = await lunaPhoto.takePhoto(photoFromLink);
+            if (!pending) {
+                status("Choose the photo again to open its Luna preview.");
+                return;
+            }
+            ({photo:file,settings}=pending);
+        } else {
+            const base = "/inspections/" + sourceFromLink;
+            const record = await fetchJson(base);
+            const response = await fetch(base + "/image/original");
+            if (!response.ok) throw Error("Could not open this saved photo. Choose a photo to review.");
+            file = new File([await response.blob()],record.name || "vehicle.jpg");
+            settings = Object.fromEntries(Object.entries({parts_conf:record.parts_threshold,
+                damage_conf:record.damage_threshold}).filter(([,value])=>value!=null));
+        }
+        const uploadFiles = new DataTransfer();
+        uploadFiles.items.add(file);
+        upload.file.files = uploadFiles.files;
+        await inspectPhoto(file,true,settings);
+    }
+}
+$("login").onsubmit = async event => {
+    event.preventDefault();
+    const key = new FormData(event.currentTarget).get("key");
+    try {
+        const session = await fetchJson("/v3/session", {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({key})});
+        await enter(session);
+    } catch (err) {status(err.message, true);}
+};
+async function restoreSession() {
+    const response = await fetch("/v3/session",{cache:"no-store"});
+    if (response.ok && !$("signIn").hidden) await enter(await response.json());
+}
+restoreSession().catch(err => status(err.message,true));
+
+upload.onsubmit = async event => {
+    event.preventDefault();
+    const file = upload.file.files[0];
+    const runLuna = event.submitter?.id === "runLuna";
+    if (file) {
+        await inspectPhoto(file,runLuna);
+        return;
+    }
+    if (runLuna && report) {
+        await openPreview().catch(err => status(err.message,true));
+        return;
+    }
+    upload.file.click();
+};
+$("view").onchange = () => {
+    selected = null;
+    $("selection").textContent = guide;
+    showLayer("original");
+    render(report);
+};
+$("layers").onclick = event => {
+    if (event.target.dataset.layer) showLayer(event.target.dataset.layer).catch(err => status(err.message,true));
+};
+async function openPreview() {
+    if (!report || active(report) || $("lunaDialog").open) return;
+    if (!(report.local.findings.length || report.local.joints.length)) {
+        status("There are no damage findings for Luna to review.");
+        return;
+    }
+    const inspection = report.inspection_id;
+    $("runLuna").disabled = true;
+    try {
+        const preview = await fetchJson(reportUrl() + "/luna-preview", {cache:"no-store"});
+        if (report.inspection_id !== inspection) return;
+        pendingPreview = {preview, inspection};
+        $("lunaSheet").src = preview.image;
+        $("lunaEstimate").textContent = preview.width + " ? " + preview.height + " px ? " +
+            preview.model + " ? " + preview.effort + " reasoning ? about $" +
+            preview.estimate.usd_at_output_limit + " at the output limit";
+        $("lunaApproval").textContent = preview.send_enabled ?
+            "Approving sends this one image and the listed questions to OpenAI." :
+            "Paid Luna review is disabled. You can still inspect this preview.";
+        const items = preview.targets.map(question => {
+            const item = document.createElement("li");
+            item.textContent = question.target_id + " ? " + title(question.kind) + " ? " +
+                [title(question.part_code),title(question.damage_type)].filter(Boolean).join(" / ");
+            return item;
+        });
+        $("lunaQuestions").replaceChildren(...items);
+        if (preview.omitted_questions) {
+            const item = document.createElement("li");
+            item.textContent = preview.omitted_questions + " other checks stay local";
+            $("lunaQuestions").append(item);
+        }
+        $("lunaSend").disabled = !preview.send_enabled;
+        $("lunaDialog").showModal();
+    } finally {
+        if (report.inspection_id === inspection) $("runLuna").disabled = false;
+    }
+}
+$("lunaDialog").addEventListener("close",() => { pendingPreview = null; });
+$("lunaSend").onclick = async () => {
+    const current = pendingPreview;
+    if (!current?.preview.send_enabled || current.inspection !== report?.inspection_id) return;
+    const token = ++generation;
+    $("lunaSend").disabled = true;
+    try {
+        const result = await fetchJson(reportUrl()+"/luna-preview",{method:"POST",headers:{
+            "Content-Type":"application/json","X-Serein-CSRF":csrf
+        },body:JSON.stringify({preview_id:current.preview.preview_id})});
+        $("lunaDialog").close();
+        await follow(result,token);
+    } catch (err) {
+        $("lunaApproval").textContent = err.message;
+        if (pendingPreview === current) $("lunaSend").disabled = false;
+    }
+};

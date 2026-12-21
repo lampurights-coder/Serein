@@ -1,0 +1,21 @@
+[Unit]
+Description=Serein vehicle inspection on RTX 3090
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+WorkingDirectory=/home/talie/arshia/Serein/src
+Environment=PYTHONPATH=/home/talie/arshia/Serein/src:/talie-hdd/00/tasks/ardalan/exports/sam3-parts-trt-opt-20261215/prompt-batch-mld53g7w/parts-api:/home/talie/.local/lib/python3.12/site-packages
+Environment=PYTHONNOUSERSITE=1
+Environment=HF_HUB_OFFLINE=1
+Environment=CUDA_CACHE_PATH=/talie-hdd/00/tasks/ardalan/exports/sam3-parts-trt-opt-20261215/tmp/cuda
+Environment=OMP_NUM_THREADS=6
+Environment=TMPDIR=/home/talie/arshia/Serein/tools
+ExecStart=/conda/custom/env/sam/bin/python -Bu -m uvicorn main:app --host 192.168.10.10 --port 8765 --no-proxy-headers --workers 1 --no-access-log
+UMask=0077
+Restart=on-failure
+RestartSec=6
+TimeoutStopSec=100
+
+[Install]
+WantedBy=default.target

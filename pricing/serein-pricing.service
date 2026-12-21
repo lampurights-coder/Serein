@@ -1,0 +1,18 @@
+[Unit]
+Description=Serein Iran part prices
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+WorkingDirectory=/home/talie/arshia/Serein/pricing
+ExecStart=/conda/custom/env/sam/bin/python -Bu -m uvicorn pricing:app --host 127.0.0.1 --port 8767 --workers 1 --no-access-log --no-proxy-headers
+Environment=PYTHONPATH=/home/talie/.local/lib/python3.12/site-packages
+Environment=TMPDIR=/home/talie/arshia/Serein/tools
+UMask=0077
+MemoryMax=1100M
+TimeoutStopSec=125
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
