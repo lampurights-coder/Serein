@@ -62,6 +62,18 @@ function render(value) {
         button.disabled = !shown.findings.some(r => button.dataset.layer==="damage" || r.assignment.part_id);
     }
     const parts = Object.fromEntries(shown.parts.map(p => [p.id, p]));
+    const panels = new Map();
+    for (const row of shown.findings) {
+        const a = row.assignment;
+        if (!a.part_id) continue;
+        const side = ["left","right"].includes(a.side) ? a.side+" " : "";
+        panels.set(a.part_id,side+title(a.name));
+    }
+    const names = [...panels.values()];
+    $("panelSelect").replaceChildren(new Option("Choose a part",""),
+        ...Array.from(panels,([pid,name])=>new Option(name+(names.filter(n=>n===name).length>1 ? " ("+pid+")":""),pid)));
+    $("panelSelect").value = selected?.assignment.part_id || "";
+    $("panelSelect").disabled = $("allDamage").disabled = !panels.size;
     const visible = visibleRows(shown);
     const counts = new Map(), positions = new Map();
     const key = row => JSON.stringify([row.assignment.name,row.damage_type]);
@@ -97,7 +109,8 @@ function render(value) {
             if (row.assignment.name) $("selection").textContent += " \u00b7 Part confidence " + row.assignment.confidence;
             if (row.reason) $("selection").textContent += " \u00b7 " + title(row.reason);
             render(report);
-            showLayer(mode).catch(err => status(err.message, true));
+            if (mode==="panel") showPanel();
+            else showLayer(mode).catch(err => status(err.message, true));
         };
         return pick;
     });
@@ -135,11 +148,83 @@ function render(value) {
     }));
 
 }
+function closePanel() {
+    $("legend").hidden=true;
+    $("allDamage").setAttribute("aria-pressed","false");
+    $("photo").removeAttribute("aria-busy");
+}
+async function showPanel(kind="") {
+    const pid=$("panelSelect").value;
+    if (!pid || !report) return;
+    const token=++layerRequest;
+    const label=$("panelSelect").selectedOptions[0].textContent;
+    $("photo").setAttribute("aria-busy","true");
+    $("selection").textContent="Loading damage on "+label+"...";
+    try {
+        const response=await fetch(reportUrl()+"/panels/"+encodeURIComponent(pid)+"/damage"+
+            (kind ? "?kind="+encodeURIComponent(kind) : ""));
+        if (!response.ok) throw Error("No visible damage mask available on "+label+".");
+        const colors=JSON.parse(response.headers.get("X-Damage-Colors"));
+        const data=await response.blob();
+        if (token!==layerRequest) return;
+        const url=URL.createObjectURL(data);
+        $("photo").addEventListener("load",()=>URL.revokeObjectURL(url),{once:true});
+        $("photo").src=url;
+        $("legend").hidden=false;
+        $("panelTitle").textContent=label;
+        $("chips").replaceChildren();
+        for (const [name,color] of [["",""],...Object.entries(colors)]) {
+            const button=document.createElement("button");
+            button.setAttribute("aria-pressed",String(name===kind));
+            if (color) {
+                const dot=document.createElement("i");
+                dot.style.backgroundColor=color;
+                button.append(dot);
+            }
+            button.append(document.createTextNode(name ? title(name) : "All types"));
+            button.onclick=()=>showPanel(name);
+            $("chips").append(button);
+        }
+        $("selection").textContent=kind ? "Showing all "+title(kind)+" regions on "+label+"." :
+            "Showing all detected damage on "+label+".";
+        $("allDamage").setAttribute("aria-pressed","true");
+        for (const button of $("layers").querySelectorAll("button")) button.setAttribute("aria-pressed","false");
+    } catch (err) {
+        if (token===layerRequest) {
+            closePanel();
+            $("photo").src=report.original_url;
+            $("selection").textContent=err.message;
+        }
+    } finally {
+        if (token===layerRequest) $("photo").removeAttribute("aria-busy");
+    }
+}
+$("panelSelect").onchange=()=>{
+    const pid=$("panelSelect").value;
+    if (!pid) { $("view").onchange(); return; }
+    selected=visibleRows(report[$("view").value]).find(r=>r.assignment.part_id===pid);
+    render(report);
+    showPanel();
+};
+$("allDamage").onclick=()=>{
+    if (!$("panelSelect").value) {
+        $("panelSelect").selectedIndex=1;
+        $("panelSelect").onchange();
+    } else showPanel();
+};
 async function showLayer(layer) {
+    closePanel();
     const request = ++layerRequest;
     if (!report) return;
-    if (layer === "original") $("photo").src = report.original_url;
+    if (layer === "original") {
+        $("photo").src = report.original_url;
+        $("selection").textContent=guide;
+    }
     else if (selected) {
+        $("selection").textContent=selected.assignment.share===null ? "Overlap unavailable" :
+            (selected.assignment.share*100).toFixed(1)+"% overlap with "+title(selected.assignment.name)+
+            " / Part confidence "+selected.assignment.confidence;
+        if (selected.reason) $("selection").textContent+=" / "+title(selected.reason);
         const query = new URLSearchParams({layer,view:$("view").value});
         if (selected.members) query.set("grouped","true");
         if (report.selected_attempt_id) query.set("attempt_id",report.selected_attempt_id);
@@ -266,6 +351,7 @@ async function inspectPhoto(file, preview, settings={}) {
         if ($("lunaDialog").open) $("lunaDialog").close();
         selected = null;
         $("selection").textContent = guide;
+        ++layerRequest; closePanel();
         $("photo").removeAttribute("src");
         const body = new FormData();
         body.set("file",file);
@@ -376,7 +462,7 @@ $("photo").onclick = async event => {
         const buttons=Array.from($("rows").querySelectorAll("button[data-ids]"));
         for(const id of hit.ids) {
             const button=buttons.find(b=>b.dataset.ids.split(",").includes(id));
-            if(button) { button.dataset.mode="part"; button.click(); return; }
+            if(button) { button.dataset.mode=$("legend").hidden ? "part" : "panel"; button.click(); return; }
         }
         $("selection").textContent="No affected panel here. Click a damaged part or select a finding.";
     } catch(err) { if (token===layerRequest) $("selection").textContent=err.message; }

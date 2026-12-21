@@ -195,6 +195,19 @@ def make_router(repository, access, predictor, versions, workflow=None):
         saved = json.loads(repository.read(owner,inspection_id).snapshot_json)
         return {k:saved[k] for k in ("evidence","disposition","transform")}
 
+    @router.get("/inspections/{inspection_id}/panels/{part_id}/damage")
+    def panel_damage(inspection_id: str, part_id: str, kind: str | None=None,
+                     owner: str=Depends(access.owner_for)):
+        from .panel_damage import panel_masks, overlay, color
+        snapshot,_ = read_snapshot(repository.read(owner,inspection_id).snapshot_json)
+        panel,masks = panel_masks(snapshot,part_id)
+        if not masks or (kind is not None and kind not in masks):
+            raise error(404,"no_panel_damage","No visible damage of this type on the selected panel")
+        raw = repository.read(owner,inspection_id,image="upright")
+        legend = json.dumps({label:color(label) for label in masks},ensure_ascii=True)
+        return Response(overlay(raw,panel,masks,kind),media_type="image/png",
+                        headers={"Cache-Control":"private, no-store","X-Damage-Colors":legend})
+
     @router.get("/inspections/{inspection_id}/pick")
     def pick(inspection_id: str, x: int, y: int, owner: str=Depends(access.owner_for)):
         from .evidence import unpack
