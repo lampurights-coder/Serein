@@ -1,8 +1,47 @@
 # Serein
 
 Open http://192.168.10.10:8765/serein for the inspector and /docs for the API.
-This is a private LAN app. The allowed clients are configured in src/engine.py.
+This is a private LAN app. The allowed clients are configured in src/serein/api/guard.py.
 History is shared by all of those clients. Do not expose it on the internet.
+
+## Working on Serein
+
+The inspection service runs on one private GPU host. The repository includes application
+code, configuration, tests and deployment examples. Model weights, TensorRT engines,
+GPU export adapters, credentials, user uploads and SQLite history stay on the host.
+
+```text
+config/                 Matching thresholds and part names
+src/serein/
+  app.py                FastAPI application and the single GPU lifecycle
+  settings.py           Deployment paths
+  inspections.py        Local inspection and report assembly
+  api/                  HTTP routes and access checks
+  inference/            Vehicle gate, orientation, prompt routing, parts and damage
+  matching/             Mask evidence, panel ownership and snapshot compatibility
+  rendering/            Colors, grouped findings, intersections and selectable overlays
+  review/               Luna, approval, review history and billing
+  storage/              SQLite records and repositories
+  evaluation/           Offline evaluation and receipt reconciliation
+native/                 Rust source and build scripts
+web/                    Browser assets
+pricing/                Separate price service
+deploy/                 systemd and Prometheus configuration
+scripts/                Operator utilities
+tests/                  Offline tests and opt-in diagnostics
+```
+
+### Offline tests
+
+Use a Python 3.12 environment from the repository root.
+
+```sh
+python -m pip install -e '.[test]'
+python -B -m pytest -q
+```
+
+Tests use synthetic cases and temporary databases. See [deployment and rollback](docs/runtime.md)
+for the GPU service. The live comparison UI is at [/serein/compare](http://192.168.10.10:8765/serein/compare).
 
 ## Endpoints
 
@@ -39,8 +78,8 @@ models/manifest.json records the inodes and original paths. Original training we
 Data and models use the large HDD. Database data/serein.sqlite3 stores the original bytes, previews
 and JSON including usage. There is no automatic deletion of images. Back up using SQLite's backup API.
 Uploads pause below 5 GiB free. Prometheus is loopback only with 7 days / 256 MB retention targets.
-Settings and launch copies live in monitoring/. The Rust JPEG, mask intersection and blend routines
-live in utils/pixel2.rs. Rebuild with python3 utils/build2.py only with the service stopped.
+Settings and launch copies live in deploy/. The Rust JPEG, mask intersection and blend routines
+live in native/pixel2.rs. Rebuild with python3 native/build2.py only with the service stopped.
 Run tests/native_parity.py in the sam environment with src on PYTHONPATH.
 tests/direct_photo.py is a billable diagnostic. Do not run it for routine health checks.
 
@@ -50,7 +89,7 @@ High requires at least 0.30 cross-model mask IoU. Classes can disagree. The serv
 retention of high regions. The visible fraction uses the pixel union clipped to the part.
 It is not physical severity, a repair recommendation or a cost estimate.
 Per-image API cost uses standard gpt-6-luna rates (USD per million, 0.10 input, 0.01 cached,
-0.50 output) in src/luna.py, excluding external credits and local power. Source
+0.50 output) in src/serein/review/luna.py, excluding external credits and local power. Source
 https://developers.openai.com/api/docs/pricing
 Process and total device peaks are sampled approximately every 10 ms during inference.
 Device power includes other workloads. Timing excludes upload, database commit and response transfer.

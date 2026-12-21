@@ -36,23 +36,36 @@ class OwnerAccess:
         return expires + "." + self._signature(expires)
 
     def request_token(self, token):
-        return self._signature("csrf:"+token)
+        return self._signature("csrf:" + token)
 
     @staticmethod
     def same_origin(request):
         expected = f"{request.url.scheme}://{request.url.netloc}"
-        if request.headers.get("origin") != expected or request.headers.get("sec-fetch-site") == "cross-site":
-            raise HTTPException(403, detail={"code": "origin", "message": "Use the Serein page to make changes"})
+        if (
+            request.headers.get("origin") != expected
+            or request.headers.get("sec-fetch-site") == "cross-site"
+        ):
+            raise HTTPException(
+                403, detail={"code": "origin", "message": "Use the Serein page to make changes"}
+            )
 
     def owner_for(self, request: Request):
         token = request.cookies.get(COOKIE, "")
         expires, dot, signature = token.partition(".")
-        if (not dot or not expires.isascii() or not expires.isdecimal() or len(expires) > 12
-                or int(expires) <= time.time() or not hmac.compare_digest(signature.encode(), self._signature(expires).encode())):
-            raise HTTPException(401, detail={"code": "owner_required", "message": "Sign in to open this inspection"})
+        if (
+            not dot
+            or not expires.isascii()
+            or not expires.isdecimal()
+            or len(expires) > 12
+            or int(expires) <= time.time()
+            or not hmac.compare_digest(signature.encode(), self._signature(expires).encode())
+        ):
+            raise HTTPException(
+                401, detail={"code": "owner_required", "message": "Sign in to open this inspection"}
+            )
         if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
             self.same_origin(request)
-            supplied = request.headers.get("X-Serein-CSRF","")
-            if not hmac.compare_digest(supplied.encode(),self.request_token(token).encode()):
-                raise HTTPException(403,detail={"code":"csrf","message":"Refresh the owner session"})
+            supplied = request.headers.get("X-Serein-CSRF", "")
+            if not hmac.compare_digest(supplied.encode(), self.request_token(token).encode()):
+                raise HTTPException(403, detail={"code": "csrf", "message": "Refresh the owner session"})
         return self.owner

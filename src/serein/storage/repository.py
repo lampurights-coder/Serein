@@ -53,7 +53,9 @@ class Repository:
     def write(self, reserve=0):
         with self.writer, closing(self.connect()) as connection:
             if shutil.disk_usage(self.path.parent).free < self.disk_floor + reserve:
-                raise HTTPException(507, detail={"code": "low_storage", "message": "Inspection storage is full"})
+                raise HTTPException(
+                    507, detail={"code": "low_storage", "message": "Inspection storage is full"}
+                )
             with connection:
                 connection.execute("BEGIN IMMEDIATE")
                 yield connection
@@ -66,16 +68,27 @@ class Repository:
         with closing(self.connect()) as connection:
             row = connection.execute(
                 "SELECT * FROM review_v3_inspection WHERE owner=? AND input_digest=? AND settings_json=?",
-                (owner, input_digest, settings_json)).fetchone()
+                (owner, input_digest, settings_json),
+            ).fetchone()
         return self._record(row)
 
     def save(self, snapshot, original, upright):
-        reserve = 2 * (len(original) + len(upright) + len(snapshot.snapshot_json.encode())
-                       + len(snapshot.baseline_json.encode())) + 1024**2
+        reserve = (
+            2
+            * (
+                len(original)
+                + len(upright)
+                + len(snapshot.snapshot_json.encode())
+                + len(snapshot.baseline_json.encode())
+            )
+            + 1024**2
+        )
         with self.write(reserve) as connection:
-            connection.execute("INSERT INTO review_v3_inspection VALUES(?,?,?,?,?,?,?,?,?) "
-                               "ON CONFLICT(owner,input_digest,settings_json) DO NOTHING",
-                               (*[getattr(snapshot, k) for k in Snapshot.__dataclass_fields__], original, upright))
+            connection.execute(
+                "INSERT INTO review_v3_inspection VALUES(?,?,?,?,?,?,?,?,?) "
+                "ON CONFLICT(owner,input_digest,settings_json) DO NOTHING",
+                (*[getattr(snapshot, k) for k in Snapshot.__dataclass_fields__], original, upright),
+            )
         return self.matching(snapshot.owner, snapshot.input_digest, snapshot.settings_json)
 
     def read(self, owner, inspection_id, *, image=None):
@@ -83,8 +96,12 @@ class Repository:
             raise ValueError("Invalid image reference")
         fields = image or ", ".join(Snapshot.__dataclass_fields__)
         with closing(self.connect()) as connection:
-            row = connection.execute(f"SELECT {fields} FROM review_v3_inspection WHERE owner=? AND inspection_id=?",
-                                     (owner, inspection_id)).fetchone()
+            row = connection.execute(
+                f"SELECT {fields} FROM review_v3_inspection WHERE owner=? AND inspection_id=?",
+                (owner, inspection_id),
+            ).fetchone()
         if row is None:
-            raise HTTPException(404, detail={"code": "inspection_missing", "message": "Inspection not found"})
+            raise HTTPException(
+                404, detail={"code": "inspection_missing", "message": "Inspection not found"}
+            )
         return row[0] if image else self._record(row)

@@ -2,8 +2,8 @@
 
 Run at the Serein root with the existing `sam` interpreter.
 
-    python -B -m serein.evaluation.run frozen-manifest.json
-    python -B -m serein.evaluation.reconcile /path/to/ledger.sqlite3 trusted-receipts.jsonl
+    PYTHONPATH=src python -B -m serein.evaluation.run frozen-manifest.json
+    PYTHONPATH=src python -B -m serein.evaluation.reconcile /path/to/ledger.sqlite3 trusted-receipts.jsonl
 
 Evaluation takes cases, recorded results, optional quota targets and review
 measurements. Each case needs an opaque ID, vehicle/case group, source

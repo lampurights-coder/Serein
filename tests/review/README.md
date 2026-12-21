@@ -6,5 +6,5 @@ FastAPI 0.115.9 and pytest 8.4.2). Use
 `python -B -m pytest -q tests/review -p no:cacheprovider` under that environment.
 
 The live entry point is `src/main.py`. Inference runs through
-`src/engine.py` and `src/resident_fast.py`. Legacy history uses `src/storage.py`.
+`src/serein/inference/worker.py` and `src/serein/inference/resident_fast.py`. Legacy history uses `src/serein/storage/history.py`.
 The Spec Kit files live in the Windows project under `specs/006-review-vehicle-damage`.

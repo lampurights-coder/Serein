@@ -2,61 +2,80 @@
 
 import numpy as np
 
-from serein.matching.evidence import pack,unpack
+from serein.matching.evidence import pack, unpack
 
 from .policy import labels
 
+
 def part_family(label, family=None):
-    label = str(label).strip().casefold().replace("_"," ")
+    label = str(label).strip().casefold().replace("_", " ")
     tokens = label.split()
     side = "unknown"
-    if tokens and tokens[0] in {"left","right"}:
+    if tokens and tokens[0] in {"left", "right"}:
         side = tokens.pop(0)
-    elif tokens and tokens[-1] in {"left","right"}:
+    elif tokens and tokens[-1] in {"left", "right"}:
         side = tokens.pop()
-    base = family(label) if family else " ".join(tokens).replace("taillight","tail light")
+    base = family(label) if family else " ".join(tokens).replace("taillight", "tail light")
     base = labels.aliases.get(base, base)
-    return base.replace(" ","_"), side if side != "unknown" or base in labels.side_sensitive else "na"
+    return base.replace(" ", "_"), side if side != "unknown" or base in labels.side_sensitive else "na"
 
 
-def compatible_side(a,b):
-    return {a,b}!={"left","right"}
+def compatible_side(a, b):
+    return {a, b} != {"left", "right"}
 
 
-def fuse_links(fused,evidence,size,family=None):
-    parts=[]
-    raw=[(e,unpack(e["binary_mask"]),part_family(e["native_class"],family)) for e in evidence
-         if e["source_role"].startswith("parts_")]
-    for source,label,score,mask in fused:
-        name,side = part_family(label,family)
-        packed = pack(mask,frame=size)
+def fuse_links(fused, evidence, size, family=None):
+    parts = []
+    raw = [
+        (e, unpack(e["binary_mask"]), part_family(e["native_class"], family))
+        for e in evidence
+        if e["source_role"].startswith("parts_")
+    ]
+    for source, label, score, mask in fused:
+        name, side = part_family(label, family)
+        packed = pack(mask, frame=size)
         links = []
         corroboration = set()
         label_sources = set()
         contested_names = set()
-        for observation,original,(raw_family,observed_side) in raw:
-            if not compatible_side(side,observed_side):
+        for observation, original, (raw_family, observed_side) in raw:
+            if not compatible_side(side, observed_side):
                 continue
             intersection = int(np.count_nonzero(mask & original))
             if intersection == 0:
                 continue
             fraction = intersection / observation["pixel_count"]
-            overlap = intersection / (packed["area"]+observation["pixel_count"]-intersection)
-            if overlap>=.7 and name!=raw_family and observation["full_score"]>=.55:
-                if any({name,raw_family} <= group for group in (
-                    {"front_door","rear_door"}, {"front_fender","rear_quarter_panel"},
-                    {"front_bumper","rear_bumper"}, {"headlight","tail_light","fog_lamp"},
-                    {"front_side_window","rear_side_window"},
-                )):
+            overlap = intersection / (packed["area"] + observation["pixel_count"] - intersection)
+            if overlap >= 0.7 and name != raw_family and observation["full_score"] >= 0.55:
+                if any(
+                    {name, raw_family} <= group
+                    for group in (
+                        {"front_door", "rear_door"},
+                        {"front_fender", "rear_quarter_panel"},
+                        {"front_bumper", "rear_bumper"},
+                        {"headlight", "tail_light", "fog_lamp"},
+                        {"front_side_window", "rear_side_window"},
+                    )
+                ):
                     contested_names.add(raw_family)
-            if (name==raw_family and fraction>=.5) or overlap>=.88:
+            if (name == raw_family and fraction >= 0.5) or overlap >= 0.88:
                 links.append(observation["id"])
-                if overlap>=.50:
+                if overlap >= 0.50:
                     corroboration.add(observation["source_role"])
                     if raw_family == name:
                         label_sources.add(observation["source_role"])
-        parts.append(dict(id=f"P{len(parts)+1}",name=name,side=side,mask=packed,source=source,
-                          score=float(score),evidence_ids=links,corroborated=len(corroboration)>=2,
-                          label_corroborated={"parts_sam","parts_yolo"} <= label_sources,
-                          contested_names=sorted(contested_names)))
+        parts.append(
+            dict(
+                id=f"P{len(parts)+1}",
+                name=name,
+                side=side,
+                mask=packed,
+                source=source,
+                score=float(score),
+                evidence_ids=links,
+                corroborated=len(corroboration) >= 2,
+                label_corroborated={"parts_sam", "parts_yolo"} <= label_sources,
+                contested_names=sorted(contested_names),
+            )
+        )
     return parts

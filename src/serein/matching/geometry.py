@@ -4,6 +4,7 @@ from dataclasses import dataclass
 @dataclass(frozen=True, slots=True)
 class Transform:
     """Map pixel edges through EXIF, clockwise correction, and downscaling."""
+
     original: tuple[int, int]
     working: tuple[int, int]
     exif: int = 1
@@ -17,13 +18,20 @@ class Transform:
 
     def forward(self, x, y):
         w, h = self.original
-        mapped = ((x, y), (w - x, y), (w - x, h - y), (x, h - y),
-                  (y, x), (h - y, x), (h - y, w - x), (y, w - x))
+        mapped = (
+            (x, y),
+            (w - x, y),
+            (w - x, h - y),
+            (x, h - y),
+            (y, x),
+            (h - y, x),
+            (h - y, w - x),
+            (y, w - x),
+        )
         x, y = mapped[self.exif - 1]
         if self.exif >= 5:
             w, h = h, w
-        x, y = {0: (x, y), 90: (h - y, x), 180: (w - x, h - y),
-                270: (y, w - x)}[self.rotation]
+        x, y = {0: (x, y), 90: (h - y, x), 180: (w - x, h - y), 270: (y, w - x)}[self.rotation]
         if self.rotation in (90, 270):
             w, h = h, w
         return x * self.working[0] / w, y * self.working[1] / h
@@ -44,18 +52,18 @@ class Transform:
         if w < 0 or h < 0:
             raise ValueError("Invalid rectangle")
         points = []
-        for px, py in ((x, y), (x+w, y), (x, y+h), (x+w, y+h)):
-            points.append(self.inverse(px+ox, py+oy) if inverse else self.forward(px, py))
+        for px, py in ((x, y), (x + w, y), (x, y + h), (x + w, y + h)):
+            points.append(self.inverse(px + ox, py + oy) if inverse else self.forward(px, py))
         xs, ys = zip(*points)
         if not inverse:
-            xs, ys = [p-ox for p in xs], [p-oy for p in ys]
-        return min(xs), min(ys), max(xs)-min(xs), max(ys)-min(ys)
+            xs, ys = [p - ox for p in xs], [p - oy for p in ys]
+        return min(xs), min(ys), max(xs) - min(xs), max(ys) - min(ys)
 
 
 def clip_box(box, size):
     x, y, w, h = box
     if w < 0 or h < 0:
         raise ValueError("Invalid rectangle")
-    x0, x1 = (min(size[0], max(0, t)) for t in (x, x+w))
-    y0, y1 = (min(size[1], max(0, t)) for t in (y, y+h))
-    return x0, y0, x1-x0, y1-y0
+    x0, x1 = (min(size[0], max(0, t)) for t in (x, x + w))
+    y0, y1 = (min(size[1], max(0, t)) for t in (y, y + h))
+    return x0, y0, x1 - x0, y1 - y0

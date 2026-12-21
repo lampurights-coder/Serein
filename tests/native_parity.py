@@ -2,7 +2,7 @@ import io
 from pathlib import Path
 import numpy as np,time
 from PIL import Image,ImageOps
-from native import decode,overlap,shade
+from serein.native import decode,overlap,shade
 root=Path('/talie-hdd/00/tasks/ardalan/exports/mask2former-swinl-car-damage')
 n=0
 for p in sorted((root/'samples').glob('*.jpg'))[:16]:

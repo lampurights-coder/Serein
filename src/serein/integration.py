@@ -19,12 +19,19 @@ from serein.matching.snapshot import build
 from serein.matching.parts import part_family
 from serein.review.workflow import Workflow
 
-def register(app,root,engine,storage,luna,predict,assemble,telemetry):
+
+def register(app, root, engine, storage, luna, predict, assemble, telemetry):
     """Register once, without reading weights or opening the database at import."""
     original_lifespan = app.router.lifespan_context
-    access = OwnerAccess.configured() if os.environ.get("SEREIN_REVIEW_V3")=="1" else None
+    access = OwnerAccess.configured() if os.environ.get("SEREIN_REVIEW_V3") == "1" else None
     repo = Repository(storage.DB)
-    workflow = Workflow(repo,Policy.configured(access.owner),Provider(luna),observe=telemetry.observe_comparison) if access else None
+    workflow = (
+        Workflow(
+            repo, Policy.configured(access.owner), Provider(luna), observe=telemetry.observe_comparison
+        )
+        if access
+        else None
+    )
 
     @asynccontextmanager
     async def lifespan(instance):
@@ -37,37 +44,68 @@ def register(app,root,engine,storage,luna,predict,assemble,telemetry):
                 await workflow.recover()
             yield
             if workflow and workflow.jobs:
-                await asyncio.gather(*list(workflow.jobs),return_exceptions=True)
+                await asyncio.gather(*list(workflow.jobs), return_exceptions=True)
 
     app.router.lifespan_context = lifespan
     if not access:
         return
 
     config_manifest = root / "models/manifest.json"
-    manifest = sha256(config_manifest.read_bytes()).hexdigest() if config_manifest.is_file() else "unavailable"
+    manifest = (
+        sha256(config_manifest.read_bytes()).hexdigest() if config_manifest.is_file() else "unavailable"
+    )
 
-    async def run_local(raw,name,settings):
+    async def run_local(raw, name, settings):
         from serein.api.routes import error
+
         storage.space()
         if engine.lock.locked():
-            raise error(429,"gpu_busy","Another inspection is using the GPU")
+            raise error(429, "gpu_busy", "Another inspection is using the GPU")
         async with engine.lock:
             result = await asyncio.get_running_loop().run_in_executor(
-                engine.pool,predict,raw,"car-damage",settings["damage_conf"],settings["parts_conf"],
-                settings["adaptive"],settings["rotation"],False,True)
-        image,capture = result.pop("_review_capture")
+                engine.pool,
+                predict,
+                raw,
+                "car-damage",
+                settings["damage_conf"],
+                settings["parts_conf"],
+                settings["adaptive"],
+                settings["rotation"],
+                False,
+                True,
+            )
+        image, capture = result.pop("_review_capture")
         family = engine.resident.fusion.part_family
-        snapshot,upright = await asyncio.to_thread(build,image,capture,raw,result["rotation"],family)
+        snapshot, upright = await asyncio.to_thread(
+            build, image, capture, raw, result["rotation"], family
+        )
         labels = set(engine.resident.sam.prompts) | set(engine.resident.yolo.names)
-        snapshot["taxonomy"] = sorted({part_family(label,family)[0] for label in labels})
-        baseline,_,_ = await asyncio.to_thread(
-            assemble,result,"car-damage",name,settings["damage_conf"],settings["parts_conf"])
-        telemetry.observe(baseline | {"mode":"comparison-local"})
-        return baseline,snapshot,upright
+        snapshot["taxonomy"] = sorted({part_family(label, family)[0] for label in labels})
+        baseline, _, _ = await asyncio.to_thread(
+            assemble, result, "car-damage", name, settings["damage_conf"], settings["parts_conf"]
+        )
+        telemetry.observe(baseline | {"mode": "comparison-local"})
+        return baseline, snapshot, upright
 
-    app.include_router(make_router(repo,access,run_local,{"manifest":manifest,"geometry":f"connected-v{rules.version}"},workflow))
-    app.add_api_route("/serein/compare",lambda:FileResponse(root/"web/comparison.html"),include_in_schema=False)
-    app.add_api_route("/serein/comparison.js",lambda:FileResponse(root/"web/comparison.js",media_type="text/javascript"),
-                      include_in_schema=False)
-    app.add_api_route("/serein/luna-photo.js",lambda:FileResponse(root/"web/luna-photo.js",media_type="text/javascript"),
-                      include_in_schema=False)
+    app.include_router(
+        make_router(
+            repo,
+            access,
+            run_local,
+            {"manifest": manifest, "geometry": f"connected-v{rules.version}"},
+            workflow,
+        )
+    )
+    app.add_api_route(
+        "/serein/compare", lambda: FileResponse(root / "web/comparison.html"), include_in_schema=False
+    )
+    app.add_api_route(
+        "/serein/comparison.js",
+        lambda: FileResponse(root / "web/comparison.js", media_type="text/javascript"),
+        include_in_schema=False,
+    )
+    app.add_api_route(
+        "/serein/luna-photo.js",
+        lambda: FileResponse(root / "web/luna-photo.js", media_type="text/javascript"),
+        include_in_schema=False,
+    )
