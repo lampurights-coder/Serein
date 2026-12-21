@@ -24,6 +24,32 @@ async function fetchJson(url, options) {
     return body;
 }
 const reportUrl = () => "/v3/inspections/" + encodeURIComponent(report.inspection_id);
+let groupMap = {}, layerRequest = 0;
+function visibleRows(shown) {
+    const groups = groupMap[$("view").value] || [];
+    const byId = new Map(shown.findings.map(r => [r.id,r]));
+    const grouped = new Map();
+    for (const g of groups) {
+        if (g.ids.every(id => byId.has(id))) g.ids.forEach(id => grouped.set(id,g));
+    }
+    const result = [], seen = new Set();
+    for (const row of shown.findings) {
+        const g = grouped.get(row.id);
+        if (!g) { result.push(row); continue; }
+        if (seen.has(g)) continue;
+        seen.add(g);
+        const members = g.ids.map(id => byId.get(id));
+        const first = members[0];
+        const mixed = new Set(members.map(m => m.review)).size > 1;
+        const confidence = members.every(m => m.assignment.confidence==="high") ? "high" : "medium";
+        result.push({...first, members, reason:null, review:mixed ? "mixed" : first.review,
+            damage_confidence:members.some(m => m.damage_confidence==="high") ? "high" : "medium",
+            assignment:{...first.assignment,share:g.share,confidence}});
+    }
+    $("groupControls").hidden = !seen.size;
+    $("groupCount").textContent = result.length + " findings from " + shown.findings.length + " detections";
+    return $("rawMasks").checked ? shown.findings : result;
+}
 function render(value) {
     report = value;
     $("result").hidden = false;
@@ -36,21 +62,35 @@ function render(value) {
         button.disabled = !selected;
     }
     const parts = Object.fromEntries(shown.parts.map(p => [p.id, p]));
-    const rows = shown.findings.map(row => {
+    const visible = visibleRows(shown);
+    const counts = new Map(), positions = new Map();
+    const key = row => JSON.stringify([row.assignment.name,row.damage_type]);
+    visible.forEach(row => counts.set(key(row),(counts.get(key(row))||0)+1));
+    const rows = visible.map(row => {
         const pick = document.createElement("button");
         const name = title(row.assignment.name) || "Unassigned";
-        const verdict = {confirmed:"Luna confirmed",disputed:"Luna disagrees",
+        const verdict = {mixed:"Mixed reviews",confirmed:"Luna confirmed",disputed:"Luna disagrees",
             inconclusive:"Luna inconclusive",note:"Luna note",unreviewed:row.reason==="budget" ?
                 "Kept local" : "Luna verdict unavailable"}[row.review];
         const note = $("view").value === "comparison" && verdict ? " \u00b7 " + verdict :
             row.assignment.source === "luna" ? " \u00b7 Assigned by Luna (Medium)" :
             row.ownership_state === "edge_supported" ? " \u00b7 Edge-supported" : "";
         pick.textContent = name + " \u00b7 " + title(row.damage_type) + " \u00b7 " + row.damage_confidence + note;
+        const k = key(row);
+        positions.set(k,(positions.get(k)||0)+1);
+        const details = [];
+        if (counts.get(k)>1) details.push(($("rawMasks").checked ? "Detection " : "Area ") + positions.get(k) + " of " + counts.get(k));
+        if (row.members) details.push(row.members.length + " overlapping detections");
+        if (details.length) {
+            const small = document.createElement("small");
+            small.textContent = details.join(" / ");
+            pick.append(small);
+        }
         pick.setAttribute("aria-pressed", String(selected?.id === row.id));
         pick.onclick = () => {
             selected = row;
             $("selection").textContent = row.assignment.share === null ? "Overlap unavailable" :
-                (row.assignment.share * 100).toFixed(1) + "% of the original connected defect overlaps this part";
+                (row.assignment.share * 100).toFixed(1) + (row.members ? "% of the combined damage overlaps this part" : "% of the original connected defect overlaps this part");
             if (row.assignment.name) $("selection").textContent += " \u00b7 Part confidence " + row.assignment.confidence;
             if (row.reason) $("selection").textContent += " \u00b7 " + title(row.reason);
             render(report);
@@ -93,18 +133,23 @@ function render(value) {
 
 }
 async function showLayer(layer) {
+    const request = ++layerRequest;
     if (!report) return;
     if (layer === "original") $("photo").src = report.original_url;
     else if (selected) {
         const query = new URLSearchParams({layer,view:$("view").value});
+        if (selected.members) query.set("grouped","true");
         if (report.selected_attempt_id) query.set("attempt_id",report.selected_attempt_id);
         const response = await fetch(reportUrl() + "/findings/" + encodeURIComponent(selected.id) + "/image?" + query);
+        if (request!==layerRequest) return;
         if (response.status === 204) {
             $("selection").textContent = layer === "intersection" ? "Overlap unavailable" : "Layer unavailable";
             return;
         }
         if (!response.ok) throw Error("The selected layer could not be loaded");
-        const blob = URL.createObjectURL(await response.blob());
+        const data = await response.blob();
+        if (request!==layerRequest) return;
+        const blob = URL.createObjectURL(data);
         $("photo").addEventListener("load", () => URL.revokeObjectURL(blob), {once:true});
         $("photo").src = blob;
     }
@@ -147,6 +192,15 @@ function reviewMessage(result) {
 async function follow(result, token, showComparison=true) {
     if (generation !== token) return;
     $("checkLuna").hidden = true;
+    const groupsFor = async doc => {
+        const suffix = doc.selected_attempt_id ? "?attempt_id="+encodeURIComponent(doc.selected_attempt_id) : "";
+        try {return await fetchJson("/v3/inspections/"+doc.inspection_id+"/groups"+suffix,{cache:"no-store"});}
+        catch {return {};}
+    };
+    const groups = await groupsFor(result);
+    if (generation!==token) return;
+    groupMap = groups;
+    $("rawMasks").checked = false;
     render(result);
     const url = reviewUrl(result.inspection_id,result.selected_attempt_id);
     const started = Date.parse(result.attempts.find(a => a.id === result.selected_attempt_id)?.created_at) || Date.now();
@@ -161,7 +215,12 @@ async function follow(result, token, showComparison=true) {
         try {
             const latest = await fetchJson(url,{cache:"no-store",signal:AbortSignal.timeout(7000)});
             if (generation !== token) return;
-            if (latest.review_status !== result.review_status) render(latest);
+            if (latest.review_status !== result.review_status) {
+                const nextGroups = await groupsFor(latest);
+                if (generation!==token) return;
+                groupMap = nextGroups;
+                render(latest);
+            }
             result = latest;
             failures = 0;
         } catch (err) {
@@ -279,6 +338,7 @@ upload.onsubmit = async event => {
     }
     upload.file.click();
 };
+$("rawMasks").onchange = () => $("view").onchange();
 $("view").onchange = () => {
     selected = null;
     $("selection").textContent = guide;

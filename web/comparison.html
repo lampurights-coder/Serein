@@ -16,7 +16,9 @@ button:disabled{opacity:.55;cursor:default}
 .grid{display:grid;grid-template-columns:minmax(0,2fr) minmax(16rem,1fr);gap:16px}
 #photo{display:block;width:100%;object-fit:contain;max-height:75vh;border-radius:10px;background:#0c2635}
 #rows,#attempts{display:grid;gap:7px}
-#rows button{text-align:left}#layers{display:flex;flex-wrap:wrap;gap:6px;margin:12px 0}
+#groupControls{margin:-8px 0 14px;color:#45606d;font-size:.9rem}
+#groupControls label{display:flex;margin-top:8px;cursor:pointer}
+#rows button{text-align:left}#rows small{display:block;margin-top:4px;opacity:.88}#layers{display:flex;flex-wrap:wrap;gap:6px;margin:12px 0}
 .review-status{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 #status{min-height:1.5em}#status[data-error]{color:#a62a24}
 #historyList{padding-left:1.2rem}.secondary{color:#4d6874}.warn{color:#94461d}
@@ -59,7 +61,10 @@ dialog::backdrop{background:#09192388}
 </section>
 <section>
 <label>Report <select id="view"><option value="local">Local</option><option value="comparison">Luna comparison</option></select></label>
-<h2>Findings</h2><div id="rows"></div>
+<h2>Findings</h2>
+<div id="groupControls" hidden><span id="groupCount"></span>
+<label><input type="checkbox" id="rawMasks"> Show individual detections</label></div>
+<div id="rows"></div>
 <h2>Review history</h2><div id="attempts"></div>
 
 </section>
@@ -78,6 +83,6 @@ dialog::backdrop{background:#09192388}
 </div>
 </dialog>
 <script src="/serein/luna-photo.js?v=1" defer></script>
-<script src="/serein/comparison.js?v=matching-4" defer></script>
+<script src="/serein/comparison.js?v=groups-1" defer></script>
 </body>
 </html>

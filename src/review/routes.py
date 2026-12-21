@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 
 from .access import COOKIE
 from .layers import door_panel, render
+from .groups import combined, display_groups, summary
 from .models import Snapshot, canonical, digest
 from .repository import now
 from .snapshot import read_snapshot
@@ -194,16 +195,29 @@ def make_router(repository, access, predictor, versions, workflow=None):
         saved = json.loads(repository.read(owner,inspection_id).snapshot_json)
         return {k:saved[k] for k in ("evidence","disposition","transform")}
 
-    @router.get("/inspections/{inspection_id}/findings/{finding_id}/image")
-    def layer(inspection_id: str, finding_id: str, layer: Literal["part","damage","intersection"],
-              view: Literal["local","comparison"]="local",attempt_id: str | None=None,owner: str=Depends(access.owner_for)):
+    @router.get("/inspections/{inspection_id}/groups")
+    def groups(inspection_id: str, attempt_id: str | None=None, owner: str=Depends(access.owner_for)):
         record = repository.read(owner,inspection_id)
         snapshot,_ = read_snapshot(record.snapshot_json)
-        if view == "comparison" and document(record,attempt_id=attempt_id)["comparison"] is None:
+        doc = document(record,attempt_id=attempt_id)
+        return {view:summary(doc[view]["findings"],snapshot["layers"])
+                for view in ("local","comparison") if doc.get(view)}
+
+    @router.get("/inspections/{inspection_id}/findings/{finding_id}/image")
+    def layer(inspection_id: str, finding_id: str, layer: Literal["part","damage","intersection"],
+              grouped: bool=False, view: Literal["local","comparison"]="local",attempt_id: str | None=None,owner: str=Depends(access.owner_for)):
+        record = repository.read(owner,inspection_id)
+        snapshot,_ = read_snapshot(record.snapshot_json)
+        shown = snapshot["local"] if view=="local" else document(record,attempt_id=attempt_id)["comparison"]
+        if shown is None:
             raise error(404,"comparison_missing","No reviewed comparison for this attempt")
         if finding_id not in snapshot["layers"]:
             raise error(404,"finding_missing","Finding not found")
         packed = snapshot["layers"][finding_id].get(layer)
+        if grouped and packed and layer!="part":
+            group = next(g for g in display_groups(shown["findings"],snapshot["layers"])
+                         if g[0]["id"]==finding_id or any(r["id"]==finding_id for r in g))
+            packed = combined(group,snapshot["layers"],layer)
         if not packed:
             return Response(status_code=204)
         if layer == "part":
