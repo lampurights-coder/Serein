@@ -4,6 +4,39 @@ Open http://192.168.10.10:8765/serein for the inspector and /docs for the API.
 This is a private LAN app. The allowed clients are configured in src/serein/api/guard.py.
 History is shared by all of those clients. Do not expose it on the internet.
 
+## Model weights and MLflow
+
+Connect to the team network to open [MLflow](http://192.168.10.10:5000). Click a model name for the run and its **Artifacts** tab, or click a field name to open the JSON containing the checkpoint location. **MLflow stores references.** The weight files live on the RTX 3090 and require an authorized SSH account. Git access alone does not grant access to the files.
+
+| MLflow run | Checkpoint location in JSON | Checkpoint size | Deployed folder under `models/` |
+|---|---|---:|---|
+| [SAM 3 parts, epoch 6](http://192.168.10.10:5000/#/experiments/1/runs/08528fddcd9c4561a86ed271c86ead96) | [`weight`](http://192.168.10.10:5000/api/2.0/mlflow-artifacts/artifacts/1/08528fddcd9c4561a86ed271c86ead96/artifacts/model/checkpoint-reference.json) | 10.08 GB | `parts/` and `parts-batch7/` |
+| [YOLO26x parts](http://192.168.10.10:5000/#/experiments/1/runs/975dc35761974ac5a0244a05e15bc717) | [`checkpoint_uri`](http://192.168.10.10:5000/api/2.0/mlflow-artifacts/artifacts/1/975dc35761974ac5a0244a05e15bc717/artifacts/best-checkpoint/checkpoint-reference.json) | 142 MB | `yolo/` |
+| [SAM 3.1 CarDD damage, epoch 2](http://192.168.10.10:5000/#/experiments/2/runs/520523c610114b2fb18c0ba5ab91049c) | [`checkpoint_path`](http://192.168.10.10:5000/api/2.0/mlflow-artifacts/artifacts/2/520523c610114b2fb18c0ba5ab91049c/artifacts/training/provenance.json) | 10.08 GB | `sam-damage/` ([engine list](http://192.168.10.10:5000/api/2.0/mlflow-artifacts/artifacts/2/520523c610114b2fb18c0ba5ab91049c/artifacts/runtime-reference/checkpoint-reference.json)) |
+| [Mask2Former Swin-L damage](http://192.168.10.10:5000/#/experiments/2/runs/f36eeb6bfd874ec2a9cf1641f3505afb) | [`checkpoint_path`](http://192.168.10.10:5000/api/2.0/mlflow-artifacts/artifacts/2/f36eeb6bfd874ec2a9cf1641f3505afb/artifacts/deployment-validation/provenance.json) | 2.59 GB | `swin/` ([engine list](http://192.168.10.10:5000/api/2.0/mlflow-artifacts/artifacts/2/f36eeb6bfd874ec2a9cf1641f3505afb/artifacts/runtime-reference/checkpoint-reference.json)) |
+| [RF-DETR Seg 2XL parts](http://192.168.10.10:5000/#/experiments/1/runs/0a8ed84ab07a4a1b932741ce18fb6faf) | [`checkpoint_uri`](http://192.168.10.10:5000/api/2.0/mlflow-artifacts/artifacts/1/0a8ed84ab07a4a1b932741ce18fb6faf/artifacts/best-checkpoint/checkpoint-reference.json) | 154 MB | Evaluation only |
+
+### Download a training checkpoint
+
+1. Open the checkpoint JSON above and copy the value of the linked field. For `checkpoint_uri`, remove the `file://` prefix and keep the leading `/`.
+2. From a separate download directory on your machine, use OpenSSH 9+ with your own username and the absolute path from the JSON. Keep the quotes for paths with spaces. Give each model a distinct destination name because several checkpoints are named `best.pt`.
+
+```sh
+scp "YOUR_USER@192.168.10.10:/absolute/path/from/MLflow/best.pt" ./sam-parts-best.pt
+```
+
+3. Compare the downloaded file with the recorded size or SHA-256 when available. The SAM parts record uses `sha256`. YOLO and RF-DETR use `checkpoint_sha256`.
+
+### Get the deployed TensorRT files
+
+On the existing 3090, reuse the linked `models/` directory. For another compatible deployment, the complete runtime set is about **3.06 GB**. It includes the four active models, the `filters/` files for vehicle verification, rotation and viewpoint, and `manifest.json`. Run this from a new download directory to avoid overwriting an existing deployment.
+
+```sh
+scp -r "YOUR_USER@192.168.10.10:/home/talie/arshia/Serein/models" ./serein-runtime
+```
+
+The two damage engine lists include per-file sizes and SHA-256 hashes. The parts runs point to training checkpoints. Use the deployed folders for inference. Check the target GPU, TensorRT environment, export adapters and paths in the [runtime guide](docs/runtime.md) before starting the service.
+
 ## Working on Serein
 
 The inspection service runs on one private GPU host. The repository includes application
