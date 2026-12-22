@@ -7,7 +7,7 @@ import numpy as np
 from PIL import Image
 from scipy import ndimage
 from serein.matching.evidence import unpack
-from serein.rendering.layers import door_panel
+from serein.rendering.layers import visible_panel
 
 PALETTE = {
     "scratch": "#00E5FF",
@@ -41,7 +41,7 @@ def panel_masks(snapshot, pid):
         if not layer.get("intersection") or not layer.get("part"):
             continue
         if panel is None:
-            panel = unpack(door_panel(layer["part"], row["assignment"], snapshot.get("evidence", [])))
+            panel = unpack(visible_panel(layer["part"], row["assignment"], snapshot.get("evidence", [])))
         mark = unpack(layer["intersection"]) & panel
         if mark.any():
             kind = row["damage_type"]

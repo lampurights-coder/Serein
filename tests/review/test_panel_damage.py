@@ -40,3 +40,19 @@ def test_tiles_are_isolated_and_aligned():
         rebuilt=np.zeros_like(mask)
         rebuilt[y:y+tile.shape[0],x:x+tile.shape[1]]=tile[:,:,3]>0
         assert np.array_equal(rebuilt,mask)
+
+
+def test_bumper_preview_excludes_corroborated_fender():
+    from serein.matching.evidence import observations, pack, unpack
+    from serein.rendering.layers import visible_panel
+
+    bumper = np.zeros((40, 70), dtype=bool)
+    bumper[20:35, 5:65] = True
+    fender = np.zeros_like(bumper)
+    fender[5:20, 50:65] = True
+    oversized = pack(bumper | fender)
+    sam = observations("parts_sam", [("front fender", .88, fender, (0, 0))], (70, 40))
+    yolo = observations("parts_yolo", [("Left Fender", .85, fender, (0, 0))], (70, 40))
+    assignment = dict(name="front_bumper", side="na")
+    assert visible_panel(oversized, assignment, sam) == oversized
+    assert np.array_equal(unpack(visible_panel(oversized, assignment, sam + yolo)), bumper)

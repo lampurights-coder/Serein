@@ -42,6 +42,36 @@ def door_panel(packed, assignment, evidence):
     return pack(panel, frame=packed["frame"])
 
 
+def visible_panel(packed, assignment, evidence):
+    if assignment["name"] != "front_bumper":
+        return door_panel(packed, assignment, evidence)
+
+    bumper = unpack(packed)
+    fenders = {"parts_sam": [], "parts_yolo": []}
+    for observation in evidence:
+        source = observation["source_role"]
+        if source not in fenders or observation["full_score"] < 0.55:
+            continue
+        if part_family(observation["native_class"])[0] not in {"front_fender", "fender"}:
+            continue
+        mask = observation["binary_mask"]
+        if mask["frame"] == packed["frame"]:
+            fenders[source].append(unpack(mask))
+
+    panel = bumper.copy()
+    for sam in fenders["parts_sam"]:
+        for yolo in fenders["parts_yolo"]:
+            # Only remove a fender when both models establish the same outline.
+            if np.count_nonzero(sam & yolo) < 0.8 * np.count_nonzero(sam | yolo):
+                continue
+            inside = bumper & sam
+            if np.count_nonzero(inside) >= 0.8 * np.count_nonzero(sam):
+                panel &= ~inside
+    if not panel.any() or np.array_equal(bumper, panel):
+        return packed
+    return pack(panel, frame=packed["frame"])
+
+
 def render(upright, packed, layer):
     mask = unpack(packed)
     with Image.open(io.BytesIO(upright)) as image:

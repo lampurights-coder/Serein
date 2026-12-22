@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 
 from serein.api.access import COOKIE
 from serein.api.guard import is_lan, is_trusted
-from serein.rendering.layers import door_panel, render
+from serein.rendering.layers import visible_panel, render
 from serein.rendering.groups import combined, display_groups, summary
 from serein.models import Snapshot, canonical, digest
 from serein.storage.repository import now
@@ -314,7 +314,7 @@ def make_router(repository, access, predictor, versions, workflow=None, *, lan_g
             left, top, w, h = part["box"]
             if not (left <= x < left + w and top <= y < top + h):
                 continue
-            panel = door_panel(part, row["assignment"], snapshot.get("evidence", []))
+            panel = visible_panel(part, row["assignment"], snapshot.get("evidence", []))
             if unpack(panel)[y, x]:
                 damage = layers["damage"]
                 hits.append((not bool(unpack(damage)[y, x]), panel["area"], damage["area"], row["id"]))
@@ -369,7 +369,7 @@ def make_router(repository, access, predictor, versions, workflow=None, *, lan_g
                 (row for row in snapshot["local"]["findings"] if row["id"] == finding_id), None
             )
             if finding:
-                packed = door_panel(packed, finding["assignment"], snapshot.get("evidence", []))
+                packed = visible_panel(packed, finding["assignment"], snapshot.get("evidence", []))
         return Response(
             render(repository.read(owner, inspection_id, image="upright"), packed, layer),
             media_type="image/png",
