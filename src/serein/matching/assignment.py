@@ -1,4 +1,5 @@
 import numpy as np
+from scipy import ndimage
 from .policy import rules
 
 from serein.matching.edges import front_seam_owners, supported_edge
@@ -8,6 +9,9 @@ BUMPERS = {"front_bumper", "rear_bumper"}
 BUMPER_OWNER = "Overlapping masks identify the same bumper"
 DOOR_FAMILIES = {"front_door", "rear_door"}
 DOOR_LABEL_EVIDENCE = "SAM and YOLO agree on the door label"
+TRUNK_LABEL_EVIDENCE = "Nearby rear bumper and tail light identify the trunk lid"
+REAR_CONTEXT = {"rear_bumper", "tail_light"}
+FRONT_CONTEXT = {"front_bumper", "headlight"}
 COMPETING_MASKS = "Competing part masks overlap this damage"
 
 
@@ -29,7 +33,33 @@ def duplicate_door_owner(overlaps, part_masks):
     return supported[0]
 
 
-def direct_portions(mask, parts, threshold=rules.minimum_part_share):
+def rear_trunk_owner(overlaps, parts, outlines):
+    if len(overlaps) != 2 or {p.get("name") for p, _, _ in overlaps} != {"hood", "trunk_lid"}:
+        return None
+    if min(share for _, _, share in overlaps) < 0.85:
+        return None
+    trunk = next(row for row in overlaps if row[0]["name"] == "trunk_lid")
+    a, b = (outlines[p["id"]] for p, _, _ in overlaps)
+    if np.count_nonzero(a & b) < 0.70 * np.count_nonzero(a | b):
+        return None
+
+    # Two nearby, independently corroborated rear parts identify this end of the car.
+    trunk_mask = outlines[trunk[0]["id"]]
+    radius = max(2, round(0.025 * np.hypot(*trunk_mask.shape)))
+    near_trunk = ndimage.distance_transform_edt(~trunk_mask) <= radius
+    nearby = {
+        part["name"]
+        for part, outline in parts
+        if part.get("label_corroborated")
+        and part.get("name") in (REAR_CONTEXT | FRONT_CONTEXT)
+        and np.count_nonzero(near_trunk & outline) >= max(1, 0.01 * np.count_nonzero(outline))
+    }
+    if REAR_CONTEXT <= nearby and not FRONT_CONTEXT.intersection(nearby):
+        return trunk
+    return None
+
+
+def direct_portions(mask, parts, threshold=rules.minimum_part_share, *, damage_type=None):
     """Use the full area of this connected defect as the denominator."""
     area = int(mask.sum())
     if not area:
@@ -85,9 +115,13 @@ def direct_portions(mask, parts, threshold=rules.minimum_part_share):
             best = max(overlaps, key=lambda row: (row[2], row[0].get("score", 0)))
             if best[2] >= 0.5:
                 return [best], BUMPER_OWNER
-        door = duplicate_door_owner(overlaps, {part["id"]: outline for part, outline in parts})
+        door = duplicate_door_owner(overlaps, outlines)
         if door:
             return [door], DOOR_LABEL_EVIDENCE
+        if damage_type == "dent":
+            trunk = rear_trunk_owner(overlaps, parts, outlines)
+            if trunk:
+                return [trunk], TRUNK_LABEL_EVIDENCE
     # A narrow shared border need not erase the exclusive evidence on both
     # panels. Preserve true intersections, including the shared pixels.
     shared = np.count_nonzero(counts > 1) / area
@@ -105,7 +139,7 @@ def direct_portions(mask, parts, threshold=rules.minimum_part_share):
 
 
 def assign(mask, parts, threshold=rules.minimum_part_share, *, verified_background=None, damage_type=None):
-    direct, reason = direct_portions(mask, parts, threshold)
+    direct, reason = direct_portions(mask, parts, threshold, damage_type=damage_type)
     if direct:
         return [(part, portion, share, "direct", reason) for part, portion, share in direct]
     if reason == "No sufficiently supported part overlap":

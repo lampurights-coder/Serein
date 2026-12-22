@@ -1,5 +1,6 @@
 from .policy import rules
 from .saved_doors import repair_saved_doors as repair_saved_doors
+from .saved_trunk import repair_saved_trunk
 from dataclasses import asdict
 import io
 import json
@@ -171,4 +172,6 @@ def read_snapshot(snapshot_json):
     suppress_dots(snapshot)
     changed = set() if snapshot.get("matching_version", 0) >= 3 else repair_saved_doors(snapshot)
     changed.update(repair_saved_bumpers(snapshot))
+    if snapshot.get("matching_version", 0) < 5:
+        changed.update(repair_saved_trunk(snapshot))
     return snapshot, changed

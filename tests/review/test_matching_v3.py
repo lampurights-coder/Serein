@@ -103,3 +103,30 @@ def test_scratch_can_link_to_three_panels_at_a_front_seam():
     assert assign(mark, parts[:2], damage_type="scratch")[0][0] is None
     outside = np.roll(mark, 310, axis=1)
     assert assign(outside, parts, damage_type="scratch")[0][0] is None
+
+
+def test_trunk_dent_wins_a_hood_conflict_with_rear_context():
+    shape = (160, 240)
+    deck = np.zeros(shape, bool)
+    deck[40:100, 90:185] = True
+    hood = deck.copy()
+    hood[:, 174:] = False
+    dent = np.zeros_like(deck)
+    dent[60:80, 128:150] = True
+    bumper = np.zeros_like(deck)
+    bumper[102:120, 91:185] = True
+    tail = np.zeros_like(deck)
+    tail[98:116, 186:201] = True
+
+    panels = [
+        (dict(id=name, name=name, label_corroborated=True), mask)
+        for name, mask in (("trunk_lid", deck), ("hood", hood),
+                           ("rear_bumper", bumper), ("tail_light", tail))
+    ]
+    (part, intersection, share, state, _), = assign(dent, panels, damage_type="dent")
+    assert part["name"] == "trunk_lid" and share == 1 and state == "direct"
+    assert np.array_equal(intersection, dent)
+    assert assign(dent, panels, damage_type="scratch")[0][0] is None
+    assert assign(dent, panels[:-1], damage_type="dent")[0][0] is None
+    front = (dict(id="headlight", name="headlight", label_corroborated=True), tail)
+    assert assign(dent, panels + [front], damage_type="dent")[0][0] is None
