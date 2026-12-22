@@ -7,7 +7,8 @@ from math import ceil, sqrt
 
 from PIL import Image
 
-from serein.matching.evidence import observations
+from serein.matching.assignment import BUMPERS, COMPETING_MASKS, BUMPER_OWNER
+from serein.matching.evidence import observations, pack, unpack
 from serein.matching.findings import build_findings
 from serein.matching.geometry import Transform
 from serein.matching.joints import proposals
@@ -117,8 +118,57 @@ def suppress_dots(snapshot):
             )
 
 
+def repair_saved_bumpers(snapshot):
+    """Reuse a known fused bumper outline. Never infer an instance ID from raw mask order."""
+    local, layers = snapshot["local"], snapshot["layers"]
+    parts = local["parts"]
+    names = [p["name"] for p in parts if p["name"] in BUMPERS]
+    if len(names) == len(set(names)):
+        return set()
+    known = {
+        f["assignment"]["part_id"]: layers[f["id"]]["part"]
+        for f in local["findings"] if f["assignment"]["part_id"]
+    }
+    evidence = {e["id"]: e["binary_mask"] for e in snapshot["evidence"]}
+    repaired = set()
+    for f in local["findings"]:
+        if f["assignment"]["part_id"] or f["reason"] != COMPETING_MASKS:
+            continue
+        layer = layers[f["id"]]
+        damage = unpack(layer["damage"])
+        area = layer["damage"]["area"]
+        hits = []
+        for part in parts:
+            # For unsaved outlines, any competing source is enough to veto a repair.
+            masks = [known[part["id"]]] if part["id"] in known else [
+                evidence[eid] for eid in part["evidence_ids"]
+            ]
+            share = max((int((damage & unpack(m)).sum()) / area for m in masks), default=0)
+            if share >= rules.minimum_part_share:
+                hits.append((part, share))
+        if len(hits) < 2 or len({p["name"] for p, _ in hits}) != 1:
+            continue
+        candidates = [(p, s) for p, s in hits if p["id"] in known and p["name"] in BUMPERS]
+        if not candidates:
+            continue
+        part, share = max(candidates, key=lambda row: row[1])
+        if share < 0.5:
+            continue
+        mask = known[part["id"]]
+        layer.update(part=mask, intersection=pack(damage & unpack(mask)))
+        f["assignment"].update(part_id=part["id"], name=part["name"], side=part["side"],
+                               share=share, source="local", confidence="high" if share >= .75 else "medium")
+        f.update(reason=BUMPER_OWNER, ownership_state="direct")
+        repaired.add(f["id"])
+    if repaired:
+        local["unassigned"] = [i for i in local["unassigned"] if i not in repaired]
+        snapshot["missing"] = assessments(local["findings"], layers)
+    return repaired
+
+
 def read_snapshot(snapshot_json):
     snapshot = json.loads(snapshot_json)
     suppress_dots(snapshot)
     changed = set() if snapshot.get("matching_version", 0) >= 3 else repair_saved_doors(snapshot)
+    changed.update(repair_saved_bumpers(snapshot))
     return snapshot, changed

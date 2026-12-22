@@ -4,6 +4,8 @@ from .policy import rules
 from serein.matching.edges import supported_edge
 from serein.matching.parts import compatible_side
 
+BUMPERS = {"front_bumper", "rear_bumper"}
+BUMPER_OWNER = "Overlapping masks identify the same bumper"
 DOOR_FAMILIES = {"front_door", "rear_door"}
 DOOR_LABEL_EVIDENCE = "SAM and YOLO agree on the door label"
 COMPETING_MASKS = "Competing part masks overlap this damage"
@@ -77,6 +79,12 @@ def direct_portions(mask, parts, threshold=rules.minimum_part_share):
         # without enough pixels of its own does not establish a second owner.
         return direct, None
     if not direct:
+        # One vehicle has one bumper at each end, even when its outlines differ.
+        names = {part.get("name") for part, _, _ in overlaps}
+        if len(names) == 1 and names <= BUMPERS:
+            best = max(overlaps, key=lambda row: (row[2], row[0].get("score", 0)))
+            if best[2] >= 0.5:
+                return [best], BUMPER_OWNER
         door = duplicate_door_owner(overlaps, {part["id"]: outline for part, outline in parts})
         if door:
             return [door], DOOR_LABEL_EVIDENCE

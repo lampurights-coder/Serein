@@ -61,3 +61,20 @@ def test_do_not_restore_glass_as_door():
     snapshot=dict(local=dict(parts=parts,findings=rows,unassigned=["F1"]),layers=layers,evidence=ev,transform=dict(working=(100,20)))
     assert not repair_saved_doors(snapshot)
     assert rows[0]["assignment"]["part_id"] is None
+
+
+def test_same_bumper_outlines_do_not_compete_with_each_other():
+    mark = np.zeros((60, 100), bool)
+    mark[20:40, 30:50] = True
+    broad = np.ones_like(mark)
+    narrow = broad.copy()
+    narrow[:, 70:] = False
+    for name in ("front_bumper", "rear_bumper"):
+        a = dict(id="P1", name=name, score=.94)
+        b = dict(id="P2", name=name, score=.48)
+        parts = [(b, narrow), (a, broad)]
+        (owner, pixels, share, _, _), = assign(mark, parts)
+        assert owner == a and share == 1 and np.array_equal(pixels, mark)
+        plate = (dict(id="P3", name="license_plate"), mark)
+        assert assign(mark, parts + [plate])[0][0] is None
+    assert assign(mark, [(a, broad), (dict(b, name="front_bumper"), narrow)])[0][0] is None
