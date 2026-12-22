@@ -94,6 +94,7 @@ def register(app, root, engine, storage, luna, predict, assemble, telemetry):
             run_local,
             {"manifest": manifest, "geometry": f"connected-v{rules.version}"},
             workflow,
+            lan_guests=True,
         )
     )
     app.add_api_route(

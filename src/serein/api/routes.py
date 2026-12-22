@@ -14,6 +14,7 @@ from PIL import Image, UnidentifiedImageError
 from pydantic import BaseModel, Field
 
 from serein.api.access import COOKIE
+from serein.api.guard import is_lan, is_trusted
 from serein.rendering.layers import door_panel, render
 from serein.rendering.groups import combined, display_groups, summary
 from serein.models import Snapshot, canonical, digest
@@ -79,9 +80,17 @@ class ComparisonRoute(APIRoute):
         return with_safe_errors
 
 
-def make_router(repository, access, predictor, versions, workflow=None):
+def make_router(repository, access, predictor, versions, workflow=None, *, lan_guests=False):
     router = APIRouter(prefix="/v3", tags=["Comparison"], route_class=ComparisonRoute)
     local_slot = asyncio.Lock()
+
+    def is_guest(request):
+        return lan_guests and is_lan(request) and not is_trusted(request)
+
+    def inspection_owner(request: Request):
+        if is_guest(request):
+            return access.guest_for(request)
+        return access.owner_for(request)
 
     @router.post("/session")
     def session(body: SignIn, request: Request, response: Response):
@@ -98,15 +107,18 @@ def make_router(repository, access, predictor, versions, workflow=None):
         return {"status": "ready", "csrf": access.request_token(token)}
 
     @router.get("/session")
-    def current_session(request: Request, response: Response, owner: str = Depends(access.owner_for)):
+    def current_session(request: Request, response: Response):
         response.headers["Cache-Control"] = "no-store"
+        if is_guest(request):
+            return access.guest_session(request, response)
+        access.owner_for(request)
         return {"status": "ready", "csrf": access.request_token(request.cookies[COOKIE])}
 
     def document(record, *, attempt_id=None, reason=None, reused=False):
         snapshot, repaired = read_snapshot(record.snapshot_json)
         local = snapshot["local"]
         base = f"/v3/inspections/{record.inspection_id}"
-        if workflow:
+        if workflow and not record.owner.startswith("lan-guest:"):
             status, selected, attempts, comparison, stored_reason = workflow.report(record, attempt_id)
         else:
             status, selected, attempts, comparison, stored_reason = "unnecessary", None, [], None, None
@@ -147,6 +159,7 @@ def make_router(repository, access, predictor, versions, workflow=None):
 
     @router.post("/inspections")
     async def upload(
+        request: Request,
         response: Response,
         file: UploadFile = File(...),
         parts_conf: float = Form(0.30, ge=0.1, le=1),
@@ -154,7 +167,7 @@ def make_router(repository, access, predictor, versions, workflow=None):
         adaptive: Literal["off", "balanced", "speed"] = Form("balanced"),
         rotation: int = Form(-1),
         review_mode: Literal["auto", "local"] = Form("auto"),
-        owner: str = Depends(access.owner_for),
+        owner: str = Depends(inspection_owner),
     ):
         if rotation not in {-1, 0, 90, 180, 270}:
             raise error(422, "rotation", "Invalid rotation")
@@ -191,7 +204,7 @@ def make_router(repository, access, predictor, versions, workflow=None):
                     upright,
                 )
         local = json.loads(record.snapshot_json)["local"]
-        if review_mode == "local":
+        if is_guest(request) or review_mode == "local":
             reason = "local_only"
         elif local["findings"] or local["joints"]:
             reason = "preview_required"
@@ -236,28 +249,28 @@ def make_router(repository, access, predictor, versions, workflow=None):
 
     @router.get("/inspections/{inspection_id}")
     def status(
-        inspection_id: str, attempt_id: str | None = None, owner: str = Depends(access.owner_for)
+        inspection_id: str, attempt_id: str | None = None, owner: str = Depends(inspection_owner)
     ):
         return document(repository.read(owner, inspection_id), attempt_id=attempt_id)
 
     @router.get("/inspections/{inspection_id}/baseline")
-    def baseline(inspection_id: str, owner: str = Depends(access.owner_for)):
+    def baseline(inspection_id: str, owner: str = Depends(inspection_owner)):
         return json.loads(repository.read(owner, inspection_id).baseline_json)
 
     @router.get("/inspections/{inspection_id}/original")
-    def original(inspection_id: str, owner: str = Depends(access.owner_for)):
+    def original(inspection_id: str, owner: str = Depends(inspection_owner)):
         raw = repository.read(owner, inspection_id, image="original")
         with Image.open(io.BytesIO(raw)) as image:
             media = Image.MIME[image.format]
         return Response(raw, media_type=media, headers={"X-Content-Type-Options": "nosniff"})
 
     @router.get("/inspections/{inspection_id}/evidence")
-    def evidence(inspection_id: str, owner: str = Depends(access.owner_for)):
+    def evidence(inspection_id: str, owner: str = Depends(inspection_owner)):
         saved = json.loads(repository.read(owner, inspection_id).snapshot_json)
         return {k: saved[k] for k in ("evidence", "disposition", "transform")}
 
     @router.get("/inspections/{inspection_id}/panels/{part_id}/tiles")
-    def panel_tiles(inspection_id: str, part_id: str, owner: str = Depends(access.owner_for)):
+    def panel_tiles(inspection_id: str, part_id: str, owner: str = Depends(inspection_owner)):
         from serein.rendering.panel_damage import panel_masks, mask_tiles
 
         snapshot, _ = read_snapshot(repository.read(owner, inspection_id).snapshot_json)
@@ -268,7 +281,7 @@ def make_router(repository, access, predictor, versions, workflow=None):
 
     @router.get("/inspections/{inspection_id}/panels/{part_id}/damage")
     def panel_damage(
-        inspection_id: str, part_id: str, kind: str | None = None, owner: str = Depends(access.owner_for)
+        inspection_id: str, part_id: str, kind: str | None = None, owner: str = Depends(inspection_owner)
     ):
         from serein.rendering.panel_damage import panel_masks, overlay, color
 
@@ -285,7 +298,7 @@ def make_router(repository, access, predictor, versions, workflow=None):
         )
 
     @router.get("/inspections/{inspection_id}/pick")
-    def pick(inspection_id: str, x: int, y: int, owner: str = Depends(access.owner_for)):
+    def pick(inspection_id: str, x: int, y: int, owner: str = Depends(inspection_owner)):
         from serein.matching.evidence import unpack
 
         snapshot, _ = read_snapshot(repository.read(owner, inspection_id).snapshot_json)
@@ -306,7 +319,7 @@ def make_router(repository, access, predictor, versions, workflow=None):
 
     @router.get("/inspections/{inspection_id}/groups")
     def groups(
-        inspection_id: str, attempt_id: str | None = None, owner: str = Depends(access.owner_for)
+        inspection_id: str, attempt_id: str | None = None, owner: str = Depends(inspection_owner)
     ):
         record = repository.read(owner, inspection_id)
         snapshot, _ = read_snapshot(record.snapshot_json)
@@ -325,7 +338,7 @@ def make_router(repository, access, predictor, versions, workflow=None):
         grouped: bool = False,
         view: Literal["local", "comparison"] = "local",
         attempt_id: str | None = None,
-        owner: str = Depends(access.owner_for),
+        owner: str = Depends(inspection_owner),
     ):
         record = repository.read(owner, inspection_id)
         snapshot, _ = read_snapshot(record.snapshot_json)

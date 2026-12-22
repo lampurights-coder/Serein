@@ -46,6 +46,7 @@ dialog::backdrop{background:#09192388}
 #detailTools button{font-size:.88rem}
 .grid>section{min-width:0}
 @media(max-width:600px){#chips{grid-template-columns:repeat(3,minmax(0,1fr))}#chips button{font-size:.75rem}.grid>section{padding:10px}}
+.lan-guest #runLuna,.lan-guest #checkLuna,.lan-guest #reviewHistory,.lan-guest #attempts,.lan-guest #reportView{display:none!important}
 </style>
 </head>
 <body>
@@ -90,12 +91,12 @@ dialog::backdrop{background:#09192388}
 <p id="selection" class="secondary">Click an affected panel in the photo or select a finding.</p><a id="baseline" target="_blank" rel="noopener">Open original report</a>
 </section>
 <section>
-<label>Report <select id="view"><option value="local">Local</option><option value="comparison">Luna comparison</option></select></label>
+<label id="reportView">Report <select id="view"><option value="local">Local</option><option value="comparison">Luna comparison</option></select></label>
 <h2>Findings</h2>
 <div id="groupControls" hidden><span id="groupCount"></span>
 <label><input type="checkbox" id="rawMasks"> Show individual detections</label></div>
 <div id="rows"></div>
-<h2>Review history</h2><div id="attempts"></div>
+<h2 id="reviewHistory">Review history</h2><div id="attempts"></div>
 
 </section>
 </div>
@@ -113,6 +114,6 @@ dialog::backdrop{background:#09192388}
 </div>
 </dialog>
 <script src="/serein/luna-photo.js?v=1" defer></script>
-<script src="/serein/comparison.js?v=tiles-1" defer></script>
+<script src="/serein/comparison.js?v=lan-compare-1" defer></script>
 </body>
 </html>

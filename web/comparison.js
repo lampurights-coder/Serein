@@ -430,13 +430,15 @@ async function inspectPhoto(file, preview, settings={}) {
 
 async function enter(session) {
     csrf = session.csrf;
+    document.documentElement.classList.toggle("lan-guest", Boolean(session.guest));
+    if (session.guest) $("notice").textContent = "Upload a photo to inspect it locally.";
     $("login").reset();
     $("signIn").hidden = true;
     $("controls").hidden = false;
     status("");
     if (validId(inspectionFromLink)) {
         await follow(await fetchJson("/v3/inspections/" + inspectionFromLink), ++generation);
-    } else if (validId(photoFromLink) || validId(sourceFromLink)) {
+    } else if (!session.guest && (validId(photoFromLink) || validId(sourceFromLink))) {
         let file,settings;
         if (validId(photoFromLink)) {
             const pending = await lunaPhoto.takePhoto(photoFromLink);
