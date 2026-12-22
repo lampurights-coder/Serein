@@ -92,7 +92,10 @@ def register(app, root, engine, storage, luna, predict, assemble, telemetry):
             repo,
             access,
             run_local,
-            {"manifest": manifest, "geometry": f"connected-v{rules.version}", "sam_parts": "nms-0.50", "scratch_seams": 1},
+            {
+                "manifest": manifest, "geometry": f"connected-v{rules.version}",
+                "sam_parts": "nms-0.50", "scratch_seams": 1, "part_adjacency": 1,
+            },
             workflow,
             lan_guests=True,
         )

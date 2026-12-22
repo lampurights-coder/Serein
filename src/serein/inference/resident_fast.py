@@ -9,6 +9,7 @@ import numpy as np
 from fastapi import HTTPException
 import torch
 from yolo_runtime import Yolo, cv2
+from serein.inference.part_adjacency import correct_part_layout
 from serein.inference.part_masks import select_sam_parts
 
 FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
@@ -191,6 +192,10 @@ class Resident:
         )
         if rules:
             fused, report["layout"] = layout(fused, yolo, self.sam.last, fu.part_family)
+            started = time.perf_counter()
+            fused, corrections = correct_part_layout(fused, sam, yolo, self.sam.last)
+            report["layout"]["adjacency_ms"] = round((time.perf_counter() - started) * 1000, 3)
+            report["layout"]["corrections"].extend(corrections)
         else:
             report["layout"] = dict(status="disabled", checks=0, corrections=[], review=[], ms=0)
         t4 = time.perf_counter()
@@ -236,7 +241,7 @@ class Resident:
                     fused,
                     "SAM 3 + YOLO26x",
                     keys,
-                    f'{a} aggregated, {n} added, {e} extended, {len(report["layout"]["corrections"])} relabeled',
+                    f'{a} aggregated, {n} added, {e} extended, {len(report["layout"]["corrections"])} layout fixes',
                     fu,
                     added,
                 ),
