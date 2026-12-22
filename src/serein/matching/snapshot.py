@@ -3,6 +3,7 @@ from .saved_doors import repair_saved_doors as repair_saved_doors
 from dataclasses import asdict
 import io
 import json
+from math import ceil, sqrt
 
 from PIL import Image
 
@@ -67,7 +68,7 @@ def build(image, capture, original, angle, family=None):
     )
     upright = io.BytesIO()
     image.save(upright, format="PNG")
-    return dict(
+    snapshot = dict(
         local=local,
         layers=layers,
         evidence=evidence,
@@ -80,10 +81,44 @@ def build(image, capture, original, angle, family=None):
             if p["contested_names"] and p["id"] not in protected
         },
         matching_version=rules.version,
-    ), upright.getvalue()
+    )
+    suppress_dots(snapshot)
+    return snapshot, upright.getvalue()
+
+
+def retain_findings(report, layers):
+    """Keep local and saved comparison references aligned without renumbering."""
+    report["findings"] = [f for f in report["findings"] if f["id"] in layers]
+    for key in ("unassigned", "review_queue", "notes"):
+        report[key] = [fid for fid in report[key] if fid in layers]
+
+
+def suppress_dots(snapshot):
+    # Measure the whole defect, never its potentially tiny overlap with one panel.
+    layers = snapshot["layers"]
+    width, height = snapshot["transform"]["working"]
+    limit = ceil(10 * sqrt(width * height / (1024 * 768)))
+    dots = {
+        fid: layer["damage"]["area"]
+        for fid, layer in layers.items()
+        if max(layer["damage"]["box"][2:]) <= limit
+    }
+    if not dots:
+        return
+    for fid in dots:
+        del layers[fid]
+    retain_findings(snapshot["local"], layers)
+    snapshot["missing"] = [m for m in snapshot["missing"] if m["finding_id"] not in dots]
+    for item in snapshot["disposition"]:
+        if item["links"] and item["links"][0] in dots:
+            item.update(
+                state="suppressed", reason="Dot-sized damage component",
+                pixel_count=dots[item["links"][0]], links=[],
+            )
 
 
 def read_snapshot(snapshot_json):
     snapshot = json.loads(snapshot_json)
+    suppress_dots(snapshot)
     changed = set() if snapshot.get("matching_version", 0) >= 3 else repair_saved_doors(snapshot)
     return snapshot, changed

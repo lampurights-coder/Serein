@@ -19,7 +19,7 @@ from serein.rendering.layers import door_panel, render
 from serein.rendering.groups import combined, display_groups, summary
 from serein.models import Snapshot, canonical, digest
 from serein.storage.repository import now
-from serein.matching.snapshot import read_snapshot
+from serein.matching.snapshot import read_snapshot, retain_findings
 
 MAX = 16 * 1024**2
 
@@ -124,6 +124,8 @@ def make_router(repository, access, predictor, versions, workflow=None, *, lan_g
             status, selected, attempts, comparison, stored_reason = "unnecessary", None, [], None, None
             if attempt_id:
                 raise error(404, "attempt_missing", "Review attempt not found")
+        if comparison:
+            retain_findings(comparison, snapshot["layers"])
         if comparison and repaired:
             local_findings = {f["id"]: f for f in local["findings"]}
             for finding in comparison["findings"]:
@@ -203,7 +205,8 @@ def make_router(repository, access, predictor, versions, workflow=None, *, lan_g
                     content,
                     upright,
                 )
-        local = json.loads(record.snapshot_json)["local"]
+        snapshot, _ = read_snapshot(record.snapshot_json)
+        local = snapshot["local"]
         if is_guest(request) or review_mode == "local":
             reason = "local_only"
         elif local["findings"] or local["joints"]:
@@ -266,7 +269,7 @@ def make_router(repository, access, predictor, versions, workflow=None, *, lan_g
 
     @router.get("/inspections/{inspection_id}/evidence")
     def evidence(inspection_id: str, owner: str = Depends(inspection_owner)):
-        saved = json.loads(repository.read(owner, inspection_id).snapshot_json)
+        saved, _ = read_snapshot(repository.read(owner, inspection_id).snapshot_json)
         return {k: saved[k] for k in ("evidence", "disposition", "transform")}
 
     @router.get("/inspections/{inspection_id}/panels/{part_id}/tiles")
