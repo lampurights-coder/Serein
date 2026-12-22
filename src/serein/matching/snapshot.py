@@ -15,7 +15,7 @@ from serein.matching.geometry import Transform
 from serein.matching.joints import proposals
 from serein.matching.missing import assessments
 
-from serein.matching.parts import fuse_links
+from serein.matching.parts import fuse_links, part_family
 
 
 def build(image, capture, original, angle, family=None):
@@ -85,6 +85,7 @@ def build(image, capture, original, angle, family=None):
         matching_version=rules.version,
     )
     suppress_dots(snapshot)
+    filter_incompatible_parts(snapshot, parts)
     return snapshot, upright.getvalue()
 
 
@@ -174,4 +175,91 @@ def read_snapshot(snapshot_json):
     changed.update(repair_saved_bumpers(snapshot))
     if snapshot.get("matching_version", 0) < 5:
         changed.update(repair_saved_trunk(snapshot))
-    return snapshot, changed
+    filter_incompatible_parts(snapshot)
+    return snapshot, changed & snapshot["layers"].keys()
+
+WHEEL_PARTS = {"wheel", "front_wheel", "rear_wheel", "tire", "tyre", "front_tire", "rear_tire", "front_tyre", "rear_tyre", "rim"}
+WINDSHIELD_PARTS = {
+    "front_windshield", "rear_windshield", "back_windshield", "windshield",
+    "front_windscreen", "rear_windscreen", "windscreen",
+}
+GLASS_PARTS = {
+    "front_windshield", "rear_windshield", "windshield", "windscreen",
+    "front_side_window", "rear_side_window", "side_window", "quarter_window",
+    "window", "door_glass", "glass", "sunroof", "mirror_glass",
+}
+LIGHT_DAMAGE_PARTS = {
+    "broken headlight": {"headlight"},
+    "broken taillight": {"tail_light"},
+    "broken lamp": {"headlight", "tail_light", "fog_lamp", "fog_light",
+                    "turn_signal", "indicator", "brake_light", "reverse_light", "lamp"},
+}
+DAMAGE_PARTS = {**LIGHT_DAMAGE_PARTS, "broken glass": GLASS_PARTS}
+
+
+def filter_incompatible_parts(snapshot, parts=None):
+    """Remove anatomically incompatible links while retaining the raw evidence."""
+    local, layers = snapshot["local"], snapshot["layers"]
+    if not any(f["damage_type"] in DAMAGE_PARTS or f["damage_type"] == "dislocation"
+               for f in local["findings"]):
+        return
+    parts = local["parts"] if parts is None else parts
+    outlines = {p["id"]: [p["mask"]] for p in parts if p.get("mask")}
+    for finding in local["findings"]:
+        pid = finding["assignment"]["part_id"]
+        layer = layers.get(finding["id"], {})
+        if pid and layer.get("part"):
+            outlines.setdefault(pid, [layer["part"]])
+    raw_masks = {
+        e["id"]: e["binary_mask"] for e in snapshot["evidence"]
+        if e["source_role"].startswith("parts_")
+    }
+    removed = {}
+    for finding in local["findings"]:
+        fid, damage_type = finding["id"], finding["damage_type"]
+        name = finding["assignment"]["name"]
+        family = part_family(name)[0] if name else None
+        if damage_type == "dislocation" and family in WHEEL_PARTS:
+            removed[fid] = "Wheel and tire masks cannot own dislocation findings"
+            continue
+        # Nearby seam evidence can implicate a hood or fender without moving the glass.
+        # An explicit dislocation with direct ownership can still belong to a windshield.
+        if (damage_type == "dislocation" and family in WINDSHIELD_PARTS
+                and finding.get("ownership_state") != "direct"):
+            removed[fid] = "Windshield dislocation requires direct evidence on the windshield"
+            continue
+        allowed = DAMAGE_PARTS.get(damage_type)
+        if not allowed:
+            continue
+        if family is not None:
+            if family not in allowed:
+                removed[fid] = "Damage label incompatible with the assigned part"
+            continue
+        # An ambiguous assignment can still clearly sit on a bumper or plate.
+        # Preserve unassigned findings when the available masks leave ownership uncertain.
+        damage = unpack(layers[fid]["damage"])
+        area = int(damage.sum())
+        support = {True: 0.0, False: 0.0}
+        for part in parts:
+            masks = outlines.get(part["id"])
+            if masks is None:
+                masks = [raw_masks[eid] for eid in part["evidence_ids"] if eid in raw_masks]
+            compatible = part_family(part["name"])[0] in allowed
+            if area:
+                share = max((int((damage & unpack(m)).sum()) / area for m in masks), default=0)
+                support[compatible] = max(support[compatible], share)
+        if support[False] >= 0.5 and support[True] < rules.minimum_part_share:
+            removed[fid] = "Damage falls on an incompatible part without support from the required part"
+
+    if not removed:
+        return
+    for fid in removed:
+        del layers[fid]
+    retain_findings(local, layers)
+    snapshot["missing"] = [row for row in snapshot["missing"] if row["finding_id"] not in removed]
+    for row in snapshot["disposition"]:
+        rejected = [fid for fid in row["links"] if fid in removed]
+        if rejected:
+            row["links"] = [fid for fid in row["links"] if fid not in removed]
+            if not row["links"]:
+                row.update(state="suppressed", reason=removed[rejected[0]])
