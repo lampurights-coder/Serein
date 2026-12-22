@@ -6,7 +6,9 @@ import colorsys
 import numpy as np
 from PIL import Image
 from scipy import ndimage
+from serein.matching.edges import seam_region
 from serein.matching.evidence import unpack
+from serein.rendering.groups import is_seam_link
 from serein.rendering.layers import visible_panel
 
 PALETTE = {
@@ -39,11 +41,15 @@ def panel_masks(snapshot, pid):
         if not pid or row["assignment"]["part_id"] != pid:
             continue
         layer = snapshot["layers"][row["id"]]
-        if not layer.get("intersection") or not layer.get("part"):
+        seam = is_seam_link(row)
+        if not layer.get("part") or (not seam and not layer.get("intersection")):
             continue
         if panel is None:
             panel = unpack(visible_panel(layer["part"], row["assignment"], snapshot.get("evidence", [])))
-        mark = unpack(layer["intersection"]) & panel
+        if seam:
+            mark = seam_region(unpack(layer["damage"]), panel)
+        else:
+            mark = unpack(layer["intersection"]) & panel
         if mark.any():
             kind = row["damage_type"]
             if kind in masks:

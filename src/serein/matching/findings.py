@@ -173,19 +173,24 @@ def build_findings(evidence, parts, *, threshold=rules.minimum_part_share):
                 "confidence": part_confidence(part, share, state, owners),
                 "share": share,
             }
+            inferred_dislocation = state in {"seam_supported", "seam_unresolved"}
             findings.append(
                 dict(
                     id=fid,
                     defect_id=origin,
                     evidence_ids=source_ids,
-                    damage_type=row["label"],
+                    damage_type="dislocation" if inferred_dislocation else row["label"],
                     agreement=agreement,
                     assignment=assignment,
-                    damage_confidence="high" if agreement == "both" else "medium",
+                    damage_confidence="high" if agreement == "both" and not inferred_dislocation else "medium",
                     joint_id=None,
                     review="proposed",
                     reason=("Multiple possible source matches" if i in ambiguous else reason),
-                    ownership_state=state,
+                    ownership_state=(
+                        "edge_supported" if state == "seam_supported"
+                        else "uncertain_vehicle" if state == "seam_unresolved"
+                        else state
+                    ),
                 )
             )
             layers[fid] = {

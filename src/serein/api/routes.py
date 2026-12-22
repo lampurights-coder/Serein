@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 from serein.api.access import COOKIE
 from serein.api.guard import is_lan, is_trusted
 from serein.rendering.layers import visible_panel, render
-from serein.rendering.groups import combined, display_groups, summary
+from serein.rendering.groups import combined, display_groups, is_seam_link, summary
 from serein.models import Snapshot, canonical, digest
 from serein.storage.repository import now
 from serein.matching.snapshot import read_snapshot, retain_findings
@@ -311,12 +311,17 @@ def make_router(repository, access, predictor, versions, workflow=None, *, lan_g
             part = layers.get("part")
             if not part:
                 continue
+            damage = layers["damage"]
+            if is_seam_link(row):
+                x0, y0, width, height = damage["box"]
+                if x0 <= x < x0 + width and y0 <= y < y0 + height and unpack(damage)[y, x]:
+                    hits.append((False, part["area"], damage["area"], row["id"]))
+                    continue
             left, top, w, h = part["box"]
             if not (left <= x < left + w and top <= y < top + h):
                 continue
             panel = visible_panel(part, row["assignment"], snapshot.get("evidence", []))
             if unpack(panel)[y, x]:
-                damage = layers["damage"]
                 hits.append((not bool(unpack(damage)[y, x]), panel["area"], damage["area"], row["id"]))
         return {"ids": [r[-1] for r in sorted(hits)]}
 
@@ -355,16 +360,20 @@ def make_router(repository, access, predictor, versions, workflow=None, *, lan_g
         if finding_id not in snapshot["layers"]:
             raise error(404, "finding_missing", "Finding not found")
         packed = snapshot["layers"][finding_id].get(layer)
-        if grouped and packed and layer != "part":
+        seam_group = False
+        if grouped:
             group = next(
-                g
-                for g in display_groups(shown["findings"], snapshot["layers"])
-                if g[0]["id"] == finding_id or any(r["id"] == finding_id for r in g)
+                (g for g in display_groups(shown["findings"], snapshot["layers"])
+                 if any(r["id"] == finding_id for r in g)),
+                None,
             )
-            packed = combined(group, snapshot["layers"], layer)
+            if group:
+                seam_group = len(group) > 1 and is_seam_link(group[0])
+                if layer != "part" or seam_group:
+                    packed = combined(group, snapshot["layers"], layer)
         if not packed:
             return Response(status_code=204)
-        if layer == "part":
+        if layer == "part" and not seam_group:
             finding = next(
                 (row for row in snapshot["local"]["findings"] if row["id"] == finding_id), None
             )

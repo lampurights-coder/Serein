@@ -2,7 +2,7 @@ import numpy as np
 from scipy import ndimage
 from .policy import rules
 
-from serein.matching.edges import front_seam_owners, supported_edge
+from serein.matching.edges import seam_owners, supported_edge
 from serein.matching.parts import compatible_side
 
 BUMPERS = {"front_bumper", "rear_bumper"}
@@ -138,7 +138,26 @@ def direct_portions(mask, parts, threshold=rules.minimum_part_share, *, damage_t
     return direct, None
 
 
+def scratch_owners(mask, parts, verified_background):
+    matches, reason = direct_portions(mask, parts, threshold=0.90)
+    if matches:
+        return [(part, overlap, share, "direct", reason) for part, overlap, share in matches]
+    if reason in {"empty component", COMPETING_MASKS}:
+        return [(None, mask, None, "uncertain_vehicle", reason)]
+    if verified_background:
+        return [(None, mask, None, "outside_vehicle", verified_background)]
+    neighbors = seam_owners(mask, parts)
+    if neighbors:
+        return [
+            (part, overlap, share, "seam_supported", "Linked by proximity to the dislocation")
+            for part, overlap, share in neighbors
+        ]
+    return [(None, mask, None, "seam_unresolved", "Below 90% overlap. No nearby part detected")]
+
+
 def assign(mask, parts, threshold=rules.minimum_part_share, *, verified_background=None, damage_type=None):
+    if damage_type == "scratch":
+        return scratch_owners(mask, parts, verified_background)
     direct, reason = direct_portions(mask, parts, threshold, damage_type=damage_type)
     if direct:
         return [(part, portion, share, "direct", reason) for part, portion, share in direct]
@@ -155,13 +174,6 @@ def assign(mask, parts, threshold=rules.minimum_part_share, *, verified_backgrou
                     "Continuous mark at locally supported panel edge",
                 )
             ]
-        if damage_type == "scratch" and not verified_background:
-            seam = front_seam_owners(mask, parts)
-            if seam:
-                return [
-                    (part, pixels, share, "edge_supported", "Nearby panel at shared scratch boundary")
-                    for part, pixels, share in seam
-                ]
         if verified_background:
             return [(None, mask, None, "outside_vehicle", verified_background)]
     # A failed overlap alone cannot establish that the damage is outside the car.

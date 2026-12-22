@@ -29,41 +29,57 @@ def supported_edge(mask, parts):
     return candidates[0] if len(candidates) == 1 else None
 
 
-def front_seam_owners(mask, parts):
-    """Link a scratch in the gap between front panel masks to the nearby panels."""
+def seam_window(mask, y, x):
+    radius = max(2, round(24 * math.sqrt(mask.size / (1024 * 768))))
+    top, bottom = max(0, y.min() - radius), y.max() + radius + 1
+    left, right = max(0, x.min() - radius), x.max() + radius + 1
+    return np.s_[top:bottom, left:right], radius
+
+
+def near_seam(mark, panel, radius):
+    if not panel.any():
+        return np.zeros(int(mark.sum()), dtype=bool)
+    return ndimage.distance_transform_edt(~panel)[mark] <= radius
+
+
+def seam_region(mask, outline):
+    """Return seam pixels in reach of one linked panel for the per-part display."""
+    y, x = np.nonzero(mask)
+    visible = np.zeros_like(mask)
+    if len(x):
+        crop, radius = seam_window(mask, y, x)
+        visible[crop][mask[crop]] = near_seam(mask[crop], outline[crop], radius)
+    return visible
+
+
+def seam_owners(mask, parts):
+    """Find part masks alongside a seam using the same scaled search as the preview."""
     y, x = np.nonzero(mask)
     if not len(x):
         return []
-    radius = max(2, round(16 * math.sqrt(mask.size / (1024 * 768))))
-    top, bottom = max(0, y.min() - radius), y.max() + radius + 1
-    left, right = max(0, x.min() - radius), x.max() + radius + 1
-    crop = np.s_[top:bottom, left:right]
+    crop, radius = seam_window(mask, y, x)
     mark = mask[crop]
-    candidates = {}
+    candidates = []
     for part, outline in parts:
-        family = part.get("name")
-        if family not in {"front_bumper", "headlight", "front_fender"}:
-            continue
         panel = outline[crop]
-        # A panel must touch the mark or come within two scaled pixels.
         if not panel.any():
             continue
-        gap = ndimage.distance_transform_edt(~panel)[mark]
-        if gap.min() > max(1, radius / 8):
-            continue
-        nearby = gap <= radius
-        score = float(nearby.mean())
-        if score < 0.12:
-            continue
-        previous = candidates.get(family)
-        if previous is None or score > previous[0]:
-            candidates[family] = (score, nearby, part, outline)
-    if len(candidates) != 3 or np.logical_or.reduce(
-        [nearby for _, nearby, _, _ in candidates.values()]
-    ).mean() < 0.90:
-        return []
+        nearby = float(np.mean(near_seam(mark, panel, radius)))
+        if nearby >= 0.01:
+            candidates.append((nearby, part, outline))
+
+    # Keep different physical parts. Collapse only coincident masks with the same label and side.
     owners = []
-    for _, _, part, outline in candidates.values():
+    kept = []
+    for _, part, outline in sorted(candidates, key=lambda row: -row[0]):
+        if any(
+            part.get("name") == other.get("name")
+            and part.get("side") == other.get("side")
+            and np.count_nonzero(outline & other_mask) >= 0.90 * np.count_nonzero(outline | other_mask)
+            for other, other_mask in kept
+        ):
+            continue
+        kept.append((part, outline))
         overlap = mask & outline
         owners.append((part, overlap, float(overlap.sum() / len(x))))
     return owners

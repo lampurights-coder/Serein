@@ -53,7 +53,7 @@ def test_atomic_reuse_and_receipts(tmp_path):
     image = Image.new("RGB",SHAPE[::-1],(10,60,120))
     image.save(photo,format="JPEG")
     parts,scratch = two_doors()
-    damage = (dict(damage="scratch",score=.97,box_xywh=[0,0,*image.size]),scratch)
+    damage = (dict(damage="dent",score=.97,box_xywh=[0,0,*image.size]),scratch)
     saved,upright = build(image,({"parts_sam":parts},parts,{"damage_sam":[damage],"swin":[damage]}),photo.getvalue(),0)
 
     async def predict(data,name,settings):

@@ -5,19 +5,25 @@ import numpy as np
 from serein.matching.evidence import pack, unpack
 
 
+def is_seam_link(row):
+    return row.get("ownership_state") == "edge_supported" and row.get("damage_type") == "dislocation"
+
+
 def display_groups(findings, layers):
     buckets = defaultdict(list)
     order = {row["id"]: i for i, row in enumerate(findings)}
     for row in findings:
         a = row["assignment"]
         fid = row["id"]
-        if not a.get("part_id") or not layers.get(fid, {}).get("intersection"):
+        if is_seam_link(row):
+            buckets[("seam", row["defect_id"])].append(row)
+        elif not a.get("part_id") or not layers.get(fid, {}).get("intersection"):
             buckets[("single", fid)].append(row)
         else:
             buckets[(a["part_id"], a["name"], a["side"], row["damage_type"])].append(row)
     groups = []
     for rows in buckets.values():
-        if len(rows) == 1:
+        if len(rows) == 1 or is_seam_link(rows[0]):
             groups.append(rows)
             continue
         # Compare each candidate to the largest original mask in a cluster,
@@ -45,11 +51,14 @@ def display_groups(findings, layers):
 
 
 def combined(group, layers, layer):
-    if len(group) == 1 or layer == "part":
+    if len(group) == 1 or (layer == "part" and not is_seam_link(group[0])):
         return layers[group[0]["id"]][layer]
-    result = unpack(layers[group[0]["id"]][layer])
-    for row in group[1:]:
-        result |= unpack(layers[row["id"]][layer])
+    masks = [layers[row["id"]][layer] for row in group if layers[row["id"]][layer]]
+    if not masks:
+        return None
+    result = unpack(masks[0])
+    for mask in masks[1:]:
+        result |= unpack(mask)
     return pack(result)
 
 
@@ -58,8 +67,10 @@ def summary(findings, layers):
     for group in display_groups(findings, layers):
         if len(group) < 2:
             continue
-        share = (
-            combined(group, layers, "intersection")["area"] / combined(group, layers, "damage")["area"]
-        )
-        records.append(dict(ids=[r["id"] for r in group], share=share))
+        intersection = combined(group, layers, "intersection")
+        share = intersection["area"] / combined(group, layers, "damage")["area"] if intersection else 0.0
+        record = dict(ids=[r["id"] for r in group], share=share)
+        if is_seam_link(group[0]):
+            record["seam"] = True
+        records.append(record)
     return records

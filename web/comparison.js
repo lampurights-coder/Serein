@@ -10,6 +10,13 @@ const validId = id => /^[a-f0-9]{32}$/.test(id || "");
 const guide = "Click an affected panel in the photo or select a finding.";
 const active = value => ["queued", "running"].includes(value?.review_status);
 const title = text => (text || "").replaceAll("_", " ");
+const partLabel = a => (["left", "right"].includes(a.side) ? a.side + " " : "") + title(a.name);
+
+function seamSelection(row) {
+    if (row?.seamGroup) return "Linked by proximity to " + row.members.map(m => partLabel(m.assignment)).join(", ") + ".";
+    if (row?.ownership_state === "edge_supported" && row.damage_type === "dislocation") return "Linked by proximity to " + partLabel(row.assignment) + ".";
+    return null;
+}
 function status(message, error = false) {
     $("status").textContent = message;
     $("status").toggleAttribute("data-error", error);
@@ -33,6 +40,7 @@ function visibleRows(shown) {
         if (g.ids.every(id => byId.has(id))) g.ids.forEach(id => grouped.set(id,g));
     }
     const result = [], seen = new Set();
+    let extraLinks = 0;
     for (const row of shown.findings) {
         const g = grouped.get(row.id);
         if (!g) { result.push(row); continue; }
@@ -42,12 +50,14 @@ function visibleRows(shown) {
         const first = members[0];
         const mixed = new Set(members.map(m => m.review)).size > 1;
         const confidence = members.every(m => m.assignment.confidence==="high") ? "high" : "medium";
-        result.push({...first, members, reason:null, review:mixed ? "mixed" : first.review,
+        if (g.seam) extraLinks += members.length - 1;
+        result.push({...first, members, seamGroup:Boolean(g.seam), reason:null, review:mixed ? "mixed" : first.review,
             damage_confidence:members.some(m => m.damage_confidence==="high") ? "high" : "medium",
             assignment:{...first.assignment,share:g.share,confidence}});
     }
     $("groupControls").hidden = !seen.size;
-    $("groupCount").textContent = result.length + " findings from " + shown.findings.length + " detections";
+    $("groupCount").textContent = result.length + " findings from " + (shown.findings.length - extraLinks) + " detections";
+    $("rawMasksLabel").textContent = extraLinks ? "Show individual detections and part links" : "Show individual detections";
     return $("rawMasks").checked ? shown.findings : result;
 }
 function render(value) {
@@ -66,8 +76,7 @@ function render(value) {
     for (const row of shown.findings) {
         const a = row.assignment;
         if (!a.part_id) continue;
-        const side = ["left","right"].includes(a.side) ? a.side+" " : "";
-        panels.set(a.part_id,side+title(a.name));
+        panels.set(a.part_id,partLabel(a));
     }
     const names = [...panels.values()];
     $("panelSelect").replaceChildren(new Option("Choose a part",""),
@@ -87,12 +96,15 @@ function render(value) {
         const note = $("view").value === "comparison" && verdict ? " \u00b7 " + verdict :
             row.assignment.source === "luna" ? " \u00b7 Assigned by Luna (Medium)" :
             row.ownership_state === "edge_supported" ? " \u00b7 Edge-supported" : "";
-        pick.textContent = name + " \u00b7 " + title(row.damage_type) + " \u00b7 " + row.damage_confidence + note;
+        pick.textContent = row.seamGroup
+            ? "Dislocation \u00b7 " + row.members.length + " linked parts \u00b7 " + row.damage_confidence + note
+            : name + " \u00b7 " + title(row.damage_type) + " \u00b7 " + row.damage_confidence + note;
         const k = key(row);
         positions.set(k,(positions.get(k)||0)+1);
         const details = [];
         if (counts.get(k)>1) details.push(($("rawMasks").checked ? "Detection " : "Area ") + positions.get(k) + " of " + counts.get(k));
-        if (row.members) details.push(row.members.length + " overlapping detections");
+        if (row.seamGroup) details.push(row.members.map(m => partLabel(m.assignment)).join(" / "));
+        else if (row.members) details.push(row.members.length + " overlapping detections");
         if (details.length) {
             const small = document.createElement("small");
             small.textContent = details.join(" / ");
@@ -108,6 +120,7 @@ function render(value) {
                 (row.assignment.share * 100).toFixed(1) + (row.members ? "% of the combined damage overlaps this part" : "% of the original connected defect overlaps this part");
             if (row.assignment.name) $("selection").textContent += " \u00b7 Part confidence " + row.assignment.confidence;
             if (row.reason) $("selection").textContent += " \u00b7 " + title(row.reason);
+            if (seamSelection(row)) $("selection").textContent = seamSelection(row);
             render(report);
             if (mode==="panel") showPanel();
             else showLayer(mode).catch(err => status(err.message, true));
@@ -222,7 +235,8 @@ async function showPanel() {
                 button.setAttribute("aria-pressed",String(button.dataset.kind===activeTile.name));
             $("detail").setAttribute("aria-label",label+" / "+title(activeTile.name)+(masked?" highlighted":" original"));
             drawDetail($("detail"),photo,activeTile,full,masked);
-            $("selection").textContent=masked ? "Showing only "+title(activeTile.name)+" on "+label+"." : "Original photo with the mask hidden.";
+            const position = activeTile.name === "dislocation" ? " near " : " on ";
+            $("selection").textContent=masked ? "Showing only "+title(activeTile.name)+position+label+"." : "Original photo with the mask hidden.";
         }
         for (const tile of tiles) {
             const button=document.createElement("button");
@@ -237,7 +251,7 @@ async function showPanel() {
             button.onclick=()=>{
                 activeTile=tile;
                 masked=true;
-                selected=visibleRows(report[$("view").value]).find(r=>r.assignment.part_id===pid && r.damage_type===tile.name);
+                selected=findingForPart(pid, tile.name);
                 render(report);
                 update();
             };
@@ -258,10 +272,21 @@ async function showPanel() {
         if(token===layerRequest) $("photo").removeAttribute("aria-busy");
     }
 }
+function findingForPart(pid, damage) {
+    for (const row of visibleRows(report[$("view").value])) {
+        if (damage && row.damage_type !== damage) continue;
+        if (row.seamGroup) {
+            const member = row.members.find(m => m.assignment.part_id === pid);
+            if (member) return member;
+        }
+        if (row.assignment.part_id === pid) return row;
+    }
+}
+
 $("panelSelect").onchange=()=>{
     const pid=$("panelSelect").value;
     if (!pid) { $("view").onchange(); return; }
-    selected=visibleRows(report[$("view").value]).find(r=>r.assignment.part_id===pid);
+    selected=findingForPart(pid);
     render(report);
     showPanel();
 };
@@ -284,6 +309,8 @@ async function showLayer(layer) {
             (selected.assignment.share*100).toFixed(1)+"% overlap with "+title(selected.assignment.name)+
             " / Part confidence "+selected.assignment.confidence;
         if (selected.reason) $("selection").textContent+=" / "+title(selected.reason);
+        const seam = seamSelection(selected);
+        if (seam && layer !== "intersection") $("selection").textContent = seam;
         const query = new URLSearchParams({layer,view:$("view").value});
         if (selected.members) query.set("grouped","true");
         if (report.selected_attempt_id) query.set("attempt_id",report.selected_attempt_id);
@@ -292,7 +319,9 @@ async function showLayer(layer) {
         if (request!==layerRequest) return;
         $("photo").removeAttribute("aria-busy");
         if (response.status === 204) {
-            $("selection").textContent = layer === "intersection" ? "Overlap unavailable" : "Layer unavailable";
+            $("selection").textContent = layer === "intersection"
+                ? (seam ? "No direct mask overlap. " + seam : "Overlap unavailable")
+                : "Layer unavailable";
             return;
         }
         if (!response.ok) throw Error("The selected layer could not be loaded");

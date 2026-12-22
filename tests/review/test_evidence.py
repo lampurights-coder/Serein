@@ -19,7 +19,9 @@ def test_round_trip_and_crossing_defect():
     assert all(r["agreement"] == "both" for r in rows)
     assert len(dispositions) == 2
     assert dispute(rows[0], "sticker")["damage_confidence"] == "medium"
-    assert rows[0]["damage_confidence"] == "high"
+    assert all(r["damage_type"] == "dislocation" and r["damage_confidence"] == "medium" for r in rows)
+    from serein.rendering.groups import summary
+    assert summary(rows, layers) == [{"ids": [r["id"] for r in rows], "share": 1.0, "seam": True}]
 
 
 def test_disconnected_marks_stay_separate():
@@ -27,5 +29,5 @@ def test_disconnected_marks_stay_separate():
     sources = observations("damage_sam",[("scratch", .94,mask,(0,0)),
                                          ("dent", .87,rectangle(18,29,30,4),(0,0))],(96,64))
     rows,_,_ = build_findings(sources,[])
-    assert sorted(r["damage_type"] for r in rows) == ["dent","scratch","scratch"]
+    assert sorted(r["damage_type"] for r in rows) == ["dent","dislocation","dislocation"]
     assert all(r["assignment"]["share"] is None for r in rows)

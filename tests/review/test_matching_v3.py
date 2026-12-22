@@ -80,7 +80,7 @@ def test_same_bumper_outlines_do_not_compete_with_each_other():
     assert assign(mark, [(a, broad), (dict(b, name="front_bumper"), narrow)])[0][0] is None
 
 
-def test_scratch_can_link_to_three_panels_at_a_front_seam():
+def test_scratch_can_link_to_each_panel_along_a_seam():
     shape = (768, 1024)
     mark = np.zeros(shape, bool)
     mark[320:338, 375:500] = True
@@ -98,9 +98,11 @@ def test_scratch_can_link_to_three_panels_at_a_front_seam():
     ]
     result = assign(mark, parts, damage_type="scratch")
     assert {p["name"] for p, _, _, _, _ in result} == {p["name"] for p, _ in parts}
-    assert all(share == 0 and state == "edge_supported" for _, _, share, state, _ in result)
+    assert all(share == 0 and state == "seam_supported" for _, _, share, state, _ in result)
     assert assign(mark, parts, damage_type="dent")[0][0] is None
-    assert assign(mark, parts[:2], damage_type="scratch")[0][0] is None
+    assert {p["name"] for p, *_ in assign(mark, parts[:2], damage_type="scratch")} == {
+        "front_bumper", "headlight",
+    }
     outside = np.roll(mark, 310, axis=1)
     assert assign(outside, parts, damage_type="scratch")[0][0] is None
 
@@ -130,3 +132,20 @@ def test_trunk_dent_wins_a_hood_conflict_with_rear_context():
     assert assign(dent, panels[:-1], damage_type="dent")[0][0] is None
     front = (dict(id="headlight", name="headlight", label_corroborated=True), tail)
     assert assign(dent, panels + [front], damage_type="dent")[0][0] is None
+
+
+def test_scratch_cutoff_keeps_one_panel_at_ninety_percent():
+    mark = np.zeros((768, 1024), dtype=bool)
+    mark[302:322, 300:320] = True
+    bumper = np.zeros_like(mark)
+    bumper[304:363, 270:389] = True
+    fender = np.zeros_like(mark)
+    fender[259:299, 270:389] = True
+    parts = [(dict(id="P1", name="rear_bumper"), bumper),
+             (dict(id="P2", name="rear_quarter_panel"), fender)]
+    (part, _, share, state, _), = assign(mark, parts, damage_type="scratch")
+    assert part["id"] == "P1" and share == .90 and state == "direct"
+    bumper[304] = False
+    owners = assign(mark, parts, damage_type="scratch")
+    assert {part["id"] for part, *_ in owners} == {"P1", "P2"}
+    assert all(state == "seam_supported" for _, _, _, state, _ in owners)
