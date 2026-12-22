@@ -9,6 +9,7 @@ import numpy as np
 from fastapi import HTTPException
 import torch
 from yolo_runtime import Yolo, cv2
+from serein.inference.part_masks import select_sam_parts
 
 FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
 TITLE = ImageFont.truetype(FONT, 16)
@@ -161,6 +162,7 @@ class Resident:
             for pr, m in zip(scores.tolist(), masks[:, 0].numpy())
             if m.any()
         ]
+        sam = select_sam_parts(sam)
         t2 = time.perf_counter()
         yolo = self.yolo.predict(im, yolo_conf)
         t3 = time.perf_counter()
