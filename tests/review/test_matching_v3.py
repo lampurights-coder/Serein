@@ -78,3 +78,28 @@ def test_same_bumper_outlines_do_not_compete_with_each_other():
         plate = (dict(id="P3", name="license_plate"), mark)
         assert assign(mark, parts + [plate])[0][0] is None
     assert assign(mark, [(a, broad), (dict(b, name="front_bumper"), narrow)])[0][0] is None
+
+
+def test_scratch_can_link_to_three_panels_at_a_front_seam():
+    shape = (768, 1024)
+    mark = np.zeros(shape, bool)
+    mark[320:338, 375:500] = True
+    bumper = np.zeros_like(mark)
+    bumper[338:515, 250:515] = True
+    headlight = np.zeros_like(mark)
+    headlight[265:320, 325:486] = True
+    fender = np.zeros_like(mark)
+    fender[265:338, 500:590] = True
+    parts = [
+        (dict(id=f"P{i}", name=name), mask)
+        for i, (name, mask) in enumerate(zip(
+            ("front_bumper", "headlight", "front_fender"), (bumper, headlight, fender)
+        ))
+    ]
+    result = assign(mark, parts, damage_type="scratch")
+    assert {p["name"] for p, _, _, _, _ in result} == {p["name"] for p, _ in parts}
+    assert all(share == 0 and state == "edge_supported" for _, _, share, state, _ in result)
+    assert assign(mark, parts, damage_type="dent")[0][0] is None
+    assert assign(mark, parts[:2], damage_type="scratch")[0][0] is None
+    outside = np.roll(mark, 310, axis=1)
+    assert assign(outside, parts, damage_type="scratch")[0][0] is None

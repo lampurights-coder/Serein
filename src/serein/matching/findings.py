@@ -156,7 +156,7 @@ def build_findings(evidence, parts, *, threshold=rules.minimum_part_share):
             else ("sam_only" if row["source_role"] == "damage_sam" else "swin_only")
         )
         frame = (mask.shape[1], mask.shape[0])
-        owners = assign(mask, part_masks, threshold)
+        owners = assign(mask, part_masks, threshold, damage_type=row["label"])
         for part, portion, share, state, reason in owners:
             fid = f"F{len(findings)+1}"
             ids.append(fid)
@@ -186,7 +186,7 @@ def build_findings(evidence, parts, *, threshold=rules.minimum_part_share):
             layers[fid] = {
                 "damage": pack(mask, frame=frame),
                 "part": part["mask"] if part else None,
-                "intersection": pack(portion, frame=frame) if part else None,
+                "intersection": pack(portion, frame=frame) if part and portion.any() else None,
             }
         for member in originals:
             disposition.append(

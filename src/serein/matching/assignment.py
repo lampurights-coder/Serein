@@ -1,7 +1,7 @@
 import numpy as np
 from .policy import rules
 
-from serein.matching.edges import supported_edge
+from serein.matching.edges import front_seam_owners, supported_edge
 from serein.matching.parts import compatible_side
 
 BUMPERS = {"front_bumper", "rear_bumper"}
@@ -104,7 +104,7 @@ def direct_portions(mask, parts, threshold=rules.minimum_part_share):
     return direct, None
 
 
-def assign(mask, parts, threshold=rules.minimum_part_share, *, verified_background=None):
+def assign(mask, parts, threshold=rules.minimum_part_share, *, verified_background=None, damage_type=None):
     direct, reason = direct_portions(mask, parts, threshold)
     if direct:
         return [(part, portion, share, "direct", reason) for part, portion, share in direct]
@@ -121,6 +121,13 @@ def assign(mask, parts, threshold=rules.minimum_part_share, *, verified_backgrou
                     "Continuous mark at locally supported panel edge",
                 )
             ]
+        if damage_type == "scratch" and not verified_background:
+            seam = front_seam_owners(mask, parts)
+            if seam:
+                return [
+                    (part, pixels, share, "edge_supported", "Nearby panel at shared scratch boundary")
+                    for part, pixels, share in seam
+                ]
         if verified_background:
             return [(None, mask, None, "outside_vehicle", verified_background)]
     # A failed overlap alone cannot establish that the damage is outside the car.
