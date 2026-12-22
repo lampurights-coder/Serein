@@ -6,14 +6,19 @@ from scipy.optimize import linear_sum_assignment
 
 from serein.matching.assignment import assign
 from serein.matching.evidence import pack, unpack
+from serein.matching.parts import part_family
 
 from .policy import labels as taxonomy, rules
 
 
 def normalized(label, owners):
     label = taxonomy.damage_aliases.get(label.casefold(), label.casefold())
-    if label == "broken lamp" and owners and all("headlight" in p["name"] for p in owners):
-        return "broken headlight"
+    if label in {"broken lamp", "broken headlight"} and owners:
+        families = {part_family(part["name"])[0] for part in owners}
+        if families == {"tail_light"}:
+            return "broken taillight"
+        if families == {"headlight"}:
+            return "broken headlight"
     return label
 
 

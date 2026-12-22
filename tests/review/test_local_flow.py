@@ -32,3 +32,20 @@ def test_bridge_is_not_a_transitive_agreement():
              *observations("swin",[("scratch",.92,bridge,(0,0))],(96,64))]
     findings,_,_ = build_findings(sources,[])
     assert len(findings)==3 and all(r["agreement"]!="both" for r in findings)
+
+
+def test_taillight_damage_aliases_pair_only_where_the_marks_overlap():
+    panel = rectangle(10, 10, 50, 30)
+    match = rectangle(14, 14, 9, 8)
+    second = rectangle(44, 22, 10, 8)
+    parts = [dict(id="P1", name="tail_light", side="right", mask=pack(panel))]
+    evidence = [
+        *observations("damage_sam", [("lamp broken", .9, match, (0, 0))], (96, 64)),
+        *observations("swin", [("broken headlight", .8, match, (0, 0)),
+                               ("broken headlight", .85, second, (0, 0))], (96, 64)),
+    ]
+    findings, _, _ = build_findings(evidence, parts)
+    assert [(row["damage_type"], row["agreement"]) for row in findings] == [
+        ("broken taillight", "both"), ("broken taillight", "swin_only"),
+    ]
+    assert len(findings[0]["evidence_ids"]) == 2

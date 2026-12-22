@@ -18,6 +18,7 @@ PALETTE = {
     "missing part": "#FF842B",
     "broken lamp": "#FF75EF",
     "broken headlight": "#FF75EF",
+    "broken taillight": "#FF75EF",
     "broken glass": "#4893FF",
     "flat tire": "#00FFB0",
     "dislocation": "#FF842B",
