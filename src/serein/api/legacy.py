@@ -3,7 +3,8 @@
 import asyncio
 import logging
 from fastapi import APIRouter, Request, File, UploadFile, HTTPException, Form
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse
+from serein.api.guard import is_trusted
 from serein.inference import worker
 from serein.inference.worker import (
     HERE,
@@ -78,8 +79,22 @@ async def predict(
 
 
 @router.get("/fusion", include_in_schema=False)
-def fusion_page():
-    return FileResponse(HERE / "fusion.html")
+def fusion_page(request: Request):
+    template = HERE / "fusion.html"
+    if is_trusted(request):
+        return FileResponse(template)
+    page = template.read_text(encoding="utf-8")
+    # The legacy page expects these controls in the DOM even when unavailable.
+    page = page.replace(
+        "</head>",
+        "<style>#lunaRun,#lunaNote,.modes{display:none!important}</style></head>",
+        1,
+    )
+    page = page.replace('href="/">SAM only', 'href="/parts">SAM only', 1)
+    page = "\n".join(
+        line for line in page.splitlines() if not line.startswith("fetch('/fusion/condition-example')")
+    )
+    return HTMLResponse(page)
 
 
 @router.get("/fusion/condition-example", include_in_schema=False)
@@ -94,6 +109,7 @@ def example():
 
 @router.post("/predict/fusion")
 async def predict_fusion(
+    request: Request,
     luna: bool = Form(False),
     damage_model: str = Form("swin", pattern="^(swin|sam|both)$"),
     mode: str = Form("resident"),
@@ -108,6 +124,8 @@ async def predict_fusion(
     force: bool = Form(False, description="Bypass the car filter for a close-up"),
 ):
     """Use mode resident for both TensorRT engines, or original for the checkpoint script. Returns its three-panel JPEG (base64) and decision report."""
+    if not is_trusted(request) and (luna or mode != "resident"):
+        raise HTTPException(403, "LAN guests can run local TensorRT inspections only.")
     if rotation not in (-1, 0, 90, 180, 270):
         raise HTTPException(422, "Invalid rotation.")
     if lock.locked():
