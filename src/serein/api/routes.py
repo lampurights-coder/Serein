@@ -19,7 +19,9 @@ from serein.rendering.layers import visible_panel, render
 from serein.rendering.groups import combined, display_groups, is_seam_link, summary
 from serein.models import Snapshot, canonical, digest
 from serein.storage.repository import now
-from serein.matching.snapshot import read_snapshot, retain_findings
+from serein.storage.archive import object_prefix
+from fastapi.responses import JSONResponse
+from serein.matching.snapshot import paint_damage_on_unpainted_part, read_snapshot, retain_findings
 
 MAX = 16 * 1024**2
 
@@ -32,13 +34,18 @@ class ApproveReview(BaseModel):
     preview_id: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
-def inspect_photo(content):
+def inspect_photo(content, *, decode=False):
     try:
         with Image.open(io.BytesIO(content), formats=("JPEG", "PNG", "WEBP")) as image:
             w, h = image.size
             if min(w, h) < 16 or max(w, h) > 12000 or w * h > 24_000_000 or max(w, h) > 8 * min(w, h):
                 raise ValueError("Unsupported image dimensions")
-            image.verify()
+            media = Image.MIME[image.format]
+            if decode:
+                image.load()
+            else:
+                image.verify()
+            return {"width": w, "height": h, "media_type": media}
     except (
         UnidentifiedImageError,
         Image.DecompressionBombError,
@@ -80,7 +87,7 @@ class ComparisonRoute(APIRoute):
         return with_safe_errors
 
 
-def make_router(repository, access, predictor, versions, workflow=None, *, lan_guests=False):
+def make_router(repository, access, predictor, versions, workflow=None, *, lan_guests=False, archive=None, local_only=False):
     router = APIRouter(prefix="/v3", tags=["Comparison"], route_class=ComparisonRoute)
     local_slot = asyncio.Lock()
 
@@ -137,6 +144,10 @@ def make_router(repository, access, predictor, versions, workflow=None, *, lan_g
                     if finding["review"] == "proposed":
                         finding["reason"] = corrected["reason"]
             comparison["unassigned"] = [fid for fid in comparison["unassigned"] if fid not in repaired]
+        if comparison:
+            # A stored Luna rename or assignment can differ from the local finding.
+            visible = {f["id"] for f in comparison["findings"] if not paint_damage_on_unpainted_part(f)}
+            retain_findings(comparison, visible)
         if reason and selected is None:
             stored_reason = reason
             status = (
@@ -205,9 +216,11 @@ def make_router(repository, access, predictor, versions, workflow=None, *, lan_g
                     content,
                     upright,
                 )
+        if archive and existing and repository.archive_status(record.inspection_id) is None:
+            repository.enqueue_archive(record.inspection_id)
         snapshot, _ = read_snapshot(record.snapshot_json)
         local = snapshot["local"]
-        if is_guest(request) or review_mode == "local":
+        if local_only or is_guest(request) or review_mode == "local":
             reason = "local_only"
         elif local["findings"] or local["joints"]:
             reason = "preview_required"
@@ -256,16 +269,64 @@ def make_router(repository, access, predictor, versions, workflow=None, *, lan_g
     ):
         return document(repository.read(owner, inspection_id), attempt_id=attempt_id)
 
+    def describe_archive(record):
+        job = repository.archive_status(record.inspection_id)
+        if job is None:
+            return {"status": "not_archived"}
+        key = job["manifest_key"]
+        return {
+            "status": "complete" if key else ("retrying" if job["attempts"] else "queued"),
+            "bucket": archive.objects.bucket,
+            "image_key": key,
+            "metadata_url": f"/v3/inspections/{record.inspection_id}/archive/metadata" if key else None,
+        }
+
+    @router.post("/inspections/{inspection_id}/archive", status_code=202)
+    def request_archive(inspection_id: str, owner: str = Depends(inspection_owner)):
+        record = repository.read(owner, inspection_id)
+        if archive is None:
+            raise error(503, "archive_disabled", "Inspection archive is unavailable")
+        repository.enqueue_archive(record.inspection_id)
+        return describe_archive(record)
+
+    @router.get("/inspections/{inspection_id}/archive")
+    def archive_status(inspection_id: str, owner: str = Depends(inspection_owner)):
+        record = repository.read(owner, inspection_id)
+        if archive is None:
+            raise error(503, "archive_disabled", "Inspection archive is unavailable")
+        return describe_archive(record)
+
+    @router.get("/inspections/{inspection_id}/archive/metadata")
+    def archive_metadata(inspection_id: str, owner: str = Depends(inspection_owner)):
+        record = repository.read(owner, inspection_id)
+        if archive is None:
+            raise error(503, "archive_disabled", "Inspection archive is unavailable")
+        data = archive.manifest(record)
+        if data is None:
+            raise error(404, "archive_metadata_unavailable", "Archive metadata is unavailable")
+        return data
+
+    def inspection_image(owner, inspection_id, kind):
+        if archive:
+            record = repository.read(owner, inspection_id)
+            archived = archive.image(record, kind)
+            if archived is not None:
+                return archived, "minio"
+        return repository.read(owner, inspection_id, image=kind), "sqlite"
+
     @router.get("/inspections/{inspection_id}/baseline")
     def baseline(inspection_id: str, owner: str = Depends(inspection_owner)):
         return json.loads(repository.read(owner, inspection_id).baseline_json)
 
     @router.get("/inspections/{inspection_id}/original")
     def original(inspection_id: str, owner: str = Depends(inspection_owner)):
-        raw = repository.read(owner, inspection_id, image="original")
+        raw, source = inspection_image(owner, inspection_id, "original")
         with Image.open(io.BytesIO(raw)) as image:
             media = Image.MIME[image.format]
-        return Response(raw, media_type=media, headers={"X-Content-Type-Options": "nosniff"})
+        return Response(
+            raw, media_type=media,
+            headers={"X-Content-Type-Options": "nosniff", "X-Serein-Storage": source},
+        )
 
     @router.get("/inspections/{inspection_id}/evidence")
     def evidence(inspection_id: str, owner: str = Depends(inspection_owner)):
@@ -276,11 +337,16 @@ def make_router(repository, access, predictor, versions, workflow=None, *, lan_g
     def panel_tiles(inspection_id: str, part_id: str, owner: str = Depends(inspection_owner)):
         from serein.rendering.panel_damage import panel_masks, mask_tiles
 
-        snapshot, _ = read_snapshot(repository.read(owner, inspection_id).snapshot_json)
+        record = repository.read(owner, inspection_id)
+        snapshot, _ = read_snapshot(record.snapshot_json)
+        if archive:
+            tiles = archive.tiles(record, part_id, snapshot)
+            if tiles is not None:
+                return JSONResponse(tiles, headers={"X-Serein-Storage": "minio"})
         _, masks = panel_masks(snapshot, part_id)
         if not masks:
             raise error(404, "no_panel_damage", "No visible damage mask on this part")
-        return mask_tiles(masks)
+        return JSONResponse(mask_tiles(masks), headers={"X-Serein-Storage": "sqlite"})
 
     @router.get("/inspections/{inspection_id}/panels/{part_id}/damage")
     def panel_damage(
@@ -292,12 +358,13 @@ def make_router(repository, access, predictor, versions, workflow=None, *, lan_g
         panel, masks = panel_masks(snapshot, part_id)
         if not masks or (kind is not None and kind not in masks):
             raise error(404, "no_panel_damage", "No visible damage of this type on the selected panel")
-        raw = repository.read(owner, inspection_id, image="upright")
+        raw, source = inspection_image(owner, inspection_id, "upright")
         legend = json.dumps({label: color(label) for label in masks}, ensure_ascii=True)
         return Response(
             overlay(raw, panel, masks, kind),
             media_type="image/png",
-            headers={"Cache-Control": "private, no-store", "X-Damage-Colors": legend},
+            headers={"Cache-Control": "private, no-store", "X-Damage-Colors": legend,
+                     "X-Serein-Storage": source},
         )
 
     @router.get("/inspections/{inspection_id}/pick")
@@ -379,9 +446,56 @@ def make_router(repository, access, predictor, versions, workflow=None, *, lan_g
             )
             if finding:
                 packed = visible_panel(packed, finding["assignment"], snapshot.get("evidence", []))
-        return Response(
-            render(repository.read(owner, inspection_id, image="upright"), packed, layer),
-            media_type="image/png",
-        )
+        raw, source = inspection_image(owner, inspection_id, "upright")
+        return Response(render(raw, packed, layer), media_type="image/png",
+                        headers={"X-Serein-Storage": source})
 
-    return router
+    if not local_only:
+        return router
+
+    retired = {"preview", "approve", "reanalyze"}
+    router.routes = [route for route in router.routes if route.name not in retired]
+    public = APIRouter(route_class=ComparisonRoute)
+    public.include_router(router, include_in_schema=False)
+
+    @public.post("/merge-car-damage-part", tags=["Inspection"], summary="Inspect and archive parts and damage")
+    async def merge(
+        request: Request,
+        response: Response,
+        file: UploadFile = File(...),
+        parts_conf: float = Form(0.30, ge=0.1, le=1),
+        damage_conf: float = Form(0.30, ge=0.1, le=1),
+        adaptive: Literal["off", "balanced", "speed"] = Form("balanced"),
+        rotation: int = Form(-1),
+    ):
+        if request.headers.get("sec-fetch-site") == "cross-site":
+            raise error(403, "origin", "Use a same-origin request")
+        if request.headers.get("origin"):
+            access.same_origin(request)
+        # Like parts and damage, the owner workstation can run local inference
+        # directly. A browser cookie does not authorize this path.
+        owner = access.owner if is_trusted(request) else inspection_owner(request)
+        if archive is None:
+            raise error(503, "archive_disabled", "Inspection archive is unavailable")
+        report = await upload(request, response, file, parts_conf, damage_conf, adaptive, rotation, "local", owner)
+        record = repository.read(owner, report["inspection_id"])
+        job = describe_archive(record)
+        for _ in range(8):
+            if job["status"] == "complete":
+                break
+            await asyncio.sleep(0.25)
+            job = describe_archive(record)
+        if job["status"] != "complete":
+            response.status_code = 202
+            response.headers["Retry-After"] = "2"
+        inspection_id = record.inspection_id
+        return {
+            "inspection_id": inspection_id,
+            "dashboard_url": f"/serein/compare?inspection={inspection_id}",
+            "minio_path": f"s3://{archive.objects.bucket}/{object_prefix(record)}/",
+            "archive_status": job["status"],
+            "archive_status_url": f"/v3/inspections/{inspection_id}/archive",
+            "archive_metadata_url": job["metadata_url"],
+        }
+
+    return public

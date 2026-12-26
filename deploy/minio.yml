@@ -1,0 +1,15 @@
+services:
+  archive:
+    container_name: serein-minio
+    image: docker.arvancloud.ir/minio/minio@sha256:14cea493d9a34af32f524e538b8346cf79f3321eff8e708c1e2960462bd8936e
+    pull_policy: never
+    restart: unless-stopped
+    command: ["server", "/data", "--console-address", ":9001"]
+    env_file: "${SEREIN_MINIO_ENV_FILE:?Set the path to the private MinIO environment file}"
+    environment:
+      MINIO_BROWSER: "on"
+    ports:
+      - "127.0.0.1:19100:9000"
+      - "127.0.0.1:19101:9001"
+    volumes:
+      - "${SEREIN_MINIO_DATA_DIR:?Set the existing persistent data directory}:/data"

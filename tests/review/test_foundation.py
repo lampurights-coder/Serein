@@ -8,7 +8,7 @@ from serein.api.access import OwnerAccess
 from serein.api.app import create_app
 from serein.storage.repository import Repository
 from serein.matching.snapshot import build
-from .fixtures import SHAPE,two_doors
+from .fixtures import SHAPE,rectangle,two_doors
 
 
 def jpeg():
@@ -52,3 +52,69 @@ def test_offline_inference_and_owner_routes(tmp_path):
     assert again.json()["reused"] and again.json()["inspection_id"] == row["inspection_id"]
     assert calls == ["fixture.jpg"]
     assert "torch" not in sys.modules
+
+
+
+def test_off_car_damage_is_excluded_but_the_gap_between_panels_is_eligible():
+    parts = [
+        ("SAM", "front door", .97, rectangle(10, 18, 30, 34)),
+        ("SAM", "rear door", .96, rectangle(42, 18, 25, 34)),
+    ]
+    detections = [
+        (dict(damage="scratch", score=.9, box_xywh=[0, 0, 2, 12]), rectangle(40, 25, 2, 12)),
+        (dict(damage="scratch", score=.9, box_xywh=[0, 0, 8, 8]), rectangle(80, 8, 8, 8)),
+        (dict(damage="dent", score=.9, box_xywh=[0, 0, 7, 7]), rectangle(80, 25, 7, 7)),
+    ]
+    snapshot, _ = build(Image.new("RGB", SHAPE[::-1]), ({"parts_sam": parts}, parts, {"damage_sam": detections}), jpeg(), 0)
+    local = snapshot["local"]
+    assert {f["damage_type"] for f in local["findings"]} == {"dislocation"}
+    assert {f["assignment"]["name"] for f in local["findings"]} == {"front_door", "rear_door"}
+    rejected = {item["evidence_id"] for item in local["exclusions"] if item["state"] == "outside_vehicle"}
+    evidence = {e["id"]: e["bounding_box"] for e in snapshot["evidence"]}
+    assert {tuple(evidence[eid]) for eid in rejected} == {(80, 8, 8, 8), (80, 25, 7, 7)}
+
+
+def test_paint_damage_requires_a_painted_part_in_fresh_and_saved_reports(monkeypatch):
+    import json
+    from serein.matching import snapshot as matching
+
+    parts = [
+        ("SAM", "Left Rear Wheel", .97, rectangle(4, 18, 14, 24)),
+        ("SAM", "rear windshield", .97, rectangle(24, 18, 14, 24)),
+        ("SAM", "right headlight", .97, rectangle(44, 18, 14, 24)),
+        ("SAM", "front door", .97, rectangle(64, 18, 28, 24)),
+    ]
+    # Both masks cover the mark at x=82. It has no possible painted owner.
+    parts.extend([
+        ("SAM", "windshield", .9, rectangle(80, 3, 14, 13)),
+        ("SAM", "headlight", .9, rectangle(80, 3, 14, 13)),
+    ])
+    regions = [("paint damage", x, 22) for x in (8, 28, 48, 68)]
+    regions.extend([
+        ("paint damage", 82, 5),
+        ("broken glass", 28, 33),
+        ("broken headlight", 48, 33),
+    ])
+    detections = [
+        (dict(damage=label, score=.91, box_xywh=[0, 0, 6, 6]), rectangle(x, y, 6, 6))
+        for label, x, y in regions
+    ]
+    capture = ({"parts_sam": parts}, parts, {"swin": detections})
+    image = Image.new("RGB", SHAPE[::-1])
+    with monkeypatch.context() as legacy:
+        legacy.setattr(matching, "filter_incompatible_parts", lambda *args, **kwargs: None)
+        saved, _ = build(image, capture, jpeg(), 0)
+    fresh, _ = build(image, capture, jpeg(), 0)
+    reopened, _ = matching.read_snapshot(json.dumps(saved))
+
+    expected = {
+        ("paint damage", "front_door"),
+        ("broken glass", "rear_windshield"),
+        ("broken headlight", "headlight"),
+    }
+    for report in (fresh, reopened):
+        rows = report["local"]["findings"]
+        assert {(row["damage_type"], row["assignment"]["name"]) for row in rows} == expected
+        assert {f["id"] for f in rows} == report["layers"].keys()
+        assert len(report["evidence"]) == len(saved["evidence"])
+        assert sum(row["state"] == "suppressed" for row in report["disposition"]) >= 4

@@ -134,18 +134,70 @@ def test_trunk_dent_wins_a_hood_conflict_with_rear_context():
     assert assign(dent, panels + [front], damage_type="dent")[0][0] is None
 
 
-def test_scratch_cutoff_keeps_one_panel_at_ninety_percent():
+def test_scratch_cutoff_keeps_one_panel_at_seventy_percent():
     mark = np.zeros((768, 1024), dtype=bool)
     mark[302:322, 300:320] = True
     bumper = np.zeros_like(mark)
-    bumper[304:363, 270:389] = True
+    bumper[308:363, 270:389] = True
     fender = np.zeros_like(mark)
     fender[259:299, 270:389] = True
     parts = [(dict(id="P1", name="rear_bumper"), bumper),
              (dict(id="P2", name="rear_quarter_panel"), fender)]
     (part, _, share, state, _), = assign(mark, parts, damage_type="scratch")
-    assert part["id"] == "P1" and share == .90 and state == "direct"
-    bumper[304] = False
+    assert part["id"] == "P1" and share == .70 and state == "direct"
+    bumper[308] = False
     owners = assign(mark, parts, damage_type="scratch")
     assert {part["id"] for part, *_ in owners} == {"P1", "P2"}
     assert all(state == "seam_supported" for _, _, _, state, _ in owners)
+
+
+def test_rear_quarter_trunk_conflict_needs_one_corroborated_label():
+    # 040493: SAM calls nearly the entire quarter panel a trunk lid too.
+    deck = np.ones((50, 100), bool)
+    quarter = deck.copy()
+    quarter[:, 88:] = False
+    mark = np.zeros_like(deck)
+    mark[20:30, 79:89] = True
+    trunk = dict(id="T", name="trunk_lid", side="na")
+    panel = dict(id="Q", name="rear_quarter_panel", side="left", label_corroborated=True)
+    for label in ("scratch", "paint damage"):
+        def match(a, b, outline=quarter):
+            return assign(mark, [(a, deck), (b, outline)], damage_type=label)[0]
+        part, intersection, share, state, _ = match(trunk, panel)
+        assert part == panel and state == "direct" and share == .9
+        assert np.array_equal(intersection, mark & quarter)
+        assert match(trunk, panel | {"label_corroborated": False})[0] is None
+        assert match(trunk | {"label_corroborated": True}, panel)[0] is None
+        assert match(trunk, panel, mark)[0] is None
+
+
+def test_replay_quarter_panel_conflict_uses_saved_masks():
+    import json
+    from serein.matching.snapshot import read_snapshot
+
+    panel = np.ones((40, 100), bool)
+    panel[:, 88:] = False
+    deck = np.ones_like(panel)
+    mark = np.zeros_like(panel)
+    mark[20:30, 79:89] = True
+    frame = (100, 40)
+    ev = observations("parts_sam", [
+        ("rear quarter panel", .98, panel, (0, 0)), ("trunk lid", .96, deck, (0, 0))
+    ], frame)
+    yolo = panel.copy()
+    yolo[20:30, 88] = True
+    ev += observations("parts_yolo", [("Left Quarter Panel", .80, yolo, (0, 0))], frame)
+    ev += observations("swin", [("scratch", .9, mark, (0, 0))], frame)
+    parts = fuse_links([("SAM", "trunk lid", .96, deck),
+                        ("S+Y", "Left Quarter Panel", .98, yolo)], ev, frame)
+    for p in parts:
+        p["label_corroborated"] = False
+    rows, layers, disposition = build_findings(ev, parts)
+    assert rows[0]["assignment"]["part_id"] is None
+    old = dict(matching_version=11, layers=layers, disposition=disposition, evidence=ev,
+               local=dict(parts=parts, findings=rows, unassigned=["F1"], exclusions=[]),
+               transform=dict(working=frame))
+    replay, changed = read_snapshot(json.dumps(old))
+    assert changed == {"F1"} and not replay["local"]["unassigned"]
+    assert replay["local"]["findings"][0]["assignment"]["name"] == "rear_quarter_panel"
+    assert replay["layers"]["F1"]["intersection"]["area"] == 100

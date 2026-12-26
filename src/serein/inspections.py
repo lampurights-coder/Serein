@@ -6,7 +6,7 @@ import time
 from functools import partial
 from pathlib import Path
 from uuid import uuid4
-from fastapi import HTTPException
+from fastapi import HTTPException, Response
 from serein.inference import worker, gpu
 from serein.storage import history as storage
 from serein.review import luna
@@ -82,7 +82,7 @@ pending = asyncio.Semaphore(3)
 review_lock = asyncio.Lock()
 
 
-async def handle(mode, file, conf, parts_conf, adaptive, rotation, force):
+async def handle(mode, file, conf, parts_conf, adaptive, rotation, force, output="json"):
     if rotation not in (-1, 0, 90, 180, 270) or adaptive not in ("off", "balanced", "speed"):
         raise HTTPException(422, "Invalid rotation or prompt setting")
     if pending.locked() or worker.lock.locked() or (mode == "vlm-call" and review_lock.locked()):
@@ -104,7 +104,10 @@ async def handle(mode, file, conf, parts_conf, adaptive, rotation, force):
                 assemble, result, mode, name, conf, parts_conf, uuid4().hex
             )
             telemetry.observe(rec)
-            return await asyncio.to_thread(storage.save, rec, data, clean, marked)
+            saved = await asyncio.to_thread(storage.save, rec, data, clean, marked)
+            if output == "image":
+                return Response(marked, media_type="image/jpeg", headers={"X-Inspection-ID": saved["id"]})
+            return saved
         except HTTPException as exc:
             telemetry.errors.labels(mode, str(exc.status_code)).inc()
             raise

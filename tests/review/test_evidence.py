@@ -14,8 +14,8 @@ def test_round_trip_and_crossing_defect():
                *observations("swin",[("scratch", .99,mask,(0,0))],(96,64))]
     rows, layers, dispositions = build_findings(sources,parts)
     assert len(rows) == 2 and len({r["defect_id"] for r in rows}) == 1
-    assert [r["assignment"]["share"] for r in rows] == [.7,.3]
-    assert [layers[r["id"]]["intersection"]["area"] for r in rows] == [7,3]
+    assert [r["assignment"]["share"] for r in rows] == [.6,.4]
+    assert [layers[r["id"]]["intersection"]["area"] for r in rows] == [6,4]
     assert all(r["agreement"] == "both" for r in rows)
     assert len(dispositions) == 2
     assert dispute(rows[0], "sticker")["damage_confidence"] == "medium"

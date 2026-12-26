@@ -86,10 +86,16 @@ def part_confidence(part, share, state, owners):
     return "high"
 
 
-def build_findings(evidence, parts, *, threshold=rules.minimum_part_share):
+def build_findings(evidence, parts, *, threshold=rules.minimum_part_share, duplicate_parts=()):
     components = []
     suppressed = []
     part_masks = [(p, unpack(p["mask"])) for p in parts]
+    physical_panels = [(p, m) for p, m in part_masks if p["id"] not in duplicate_parts]
+    # A missing-part mask can cover empty space beside a visible quarter panel.
+    # Preserve its original ownership checks until the absent component is identified.
+    def masks_for(label):
+        return part_masks if label.casefold() == "missing part" else physical_panels
+
     # Compare connected components before panel ownership. Being inside
     # a large mask is not independent support for a second tiny defect.
     candidates = []
@@ -129,7 +135,7 @@ def build_findings(evidence, parts, *, threshold=rules.minimum_part_share):
                 )
             )
             continue
-        owners = assign(component, part_masks, threshold)
+        owners = assign(component, masks_for(row["native_class"]), threshold)
         label = normalized(row["native_class"], [a[0] for a in owners if a[0]])
         components.append(
             dict(
@@ -161,7 +167,7 @@ def build_findings(evidence, parts, *, threshold=rules.minimum_part_share):
             else ("sam_only" if row["source_role"] == "damage_sam" else "swin_only")
         )
         frame = (mask.shape[1], mask.shape[0])
-        owners = assign(mask, part_masks, threshold, damage_type=row["label"])
+        owners = assign(mask, masks_for(row["label"]), threshold, damage_type=row["label"])
         for part, portion, share, state, reason in owners:
             fid = f"F{len(findings)+1}"
             ids.append(fid)

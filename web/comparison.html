@@ -15,7 +15,7 @@ button{cursor:pointer}button.primary,button[aria-pressed=true]{background:#0a675
 button:disabled{opacity:.55;cursor:default}
 .grid{display:grid;grid-template-columns:minmax(0,2fr) minmax(16rem,1fr);gap:16px}
 #photo[aria-busy=true]{cursor:progress}#photo{cursor:crosshair;display:block;width:100%;object-fit:contain;max-height:75vh;border-radius:10px;background:#0c2635}
-#rows,#attempts{display:grid;gap:7px}
+#rows{display:grid;gap:7px}
 #groupControls{margin:-8px 0 14px;color:#45606d;font-size:.9rem}
 #groupControls label{display:flex;margin-top:8px;cursor:pointer}
 #rows button{text-align:left}#rows small{display:block;margin-top:4px;opacity:.88}#layers{display:flex;flex-wrap:wrap;gap:6px;margin:12px 0}
@@ -25,9 +25,6 @@ button:disabled{opacity:.55;cursor:default}
 label{display:inline-flex;align-items:center;gap:8px}
 dialog{max-width:min(610px,calc(100% - 20px));padding:18px;border:1px solid #cbdfe7;border-radius:14px;color:inherit}
 dialog::backdrop{background:#09192388}
-#lunaSheet{max-width:100%;max-height:56vh;width:auto;margin:0 auto;display:block}
-.lunaActions{display:flex;justify-content:flex-end;flex-wrap:wrap;gap:8px}
-.lunaActions form{margin:0}
 @media(max-width:760px){.grid{grid-template-columns:1fr}}
 
 .panelTools{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:12px 0}
@@ -46,27 +43,24 @@ dialog::backdrop{background:#09192388}
 #detailTools button{font-size:.88rem}
 .grid>section{min-width:0}
 @media(max-width:600px){#chips{grid-template-columns:repeat(3,minmax(0,1fr))}#chips button{font-size:.75rem}.grid>section{padding:10px}}
-.lan-guest #runLuna,.lan-guest #checkLuna,.lan-guest #reviewHistory,.lan-guest #attempts,.lan-guest #reportView{display:none!important}
 </style>
 </head>
 <body>
-<header><h1>Serein &middot; Damage comparison</h1><a href="/serein">Inspector</a></header>
+<header><h1>Serein &middot; Damage comparison</h1><a href="/docs">API docs</a></header>
 <main>
 <section id="signIn">
 <form id="login"><label>Owner key <input name="key" type="password" required autocomplete="current-password"></label>
 <button class="primary">Sign in</button></form>
-<p class="secondary">Sign in to open Luna review. Serein remembers your sign-in for an hour.</p>
+<p class="secondary">Sign in to open your saved inspections.</p>
 </section>
 <section id="controls" hidden>
 <form id="upload">
 <label>Vehicle photo <input name="file" type="file" accept="image/jpeg,image/png,image/webp"></label>
-<button id="runLuna" type="submit" class="primary">Run Luna</button>
-<button id="inspectLocal" type="submit">Inspect locally</button>
+<button id="inspectLocal" type="submit" class="primary">Inspect photo</button>
 </form>
-<p id="notice" class="secondary">Run Luna opens the crop and cost preview. You approve the call there.</p>
 </section>
 <div class="review-status">
-<p id="status" role="status"></p><button id="checkLuna" type="button" hidden>Check Luna status</button>
+<p id="status" role="status"></p>
 </div>
 <div class="grid" id="result" hidden>
 <section>
@@ -91,29 +85,14 @@ dialog::backdrop{background:#09192388}
 <p id="selection" class="secondary">Click an affected panel in the photo or select a finding.</p><a id="baseline" target="_blank" rel="noopener">Open original report</a>
 </section>
 <section>
-<label id="reportView">Report <select id="view"><option value="local">Local</option><option value="comparison">Luna comparison</option></select></label>
 <h2>Findings</h2>
 <div id="groupControls" hidden><span id="groupCount"></span>
 <label><input type="checkbox" id="rawMasks"> <span id="rawMasksLabel">Show individual detections</span></label></div>
 <div id="rows"></div>
-<h2 id="reviewHistory">Review history</h2><div id="attempts"></div>
 
 </section>
 </div>
 </main>
-<dialog id="lunaDialog" aria-labelledby="lunaTitle">
-<h2 id="lunaTitle">Luna review preview</h2>
-<p id="lunaEstimate" role="status"></p>
-<img id="lunaSheet" alt="Exact crop sheet that will be sent to Luna">
-<p class="secondary"><strong>Turquoise</strong> outlines the part. <strong>Amber</strong> marks possible damage.</p>
-<details><summary>Questions Luna will receive</summary><ul id="lunaQuestions"></ul></details>
-<p id="lunaApproval" class="secondary"></p>
-<div class="lunaActions">
-<form method="dialog"><button>Close</button></form>
-<button id="lunaSend" type="button" class="primary" disabled>Approve and send to Luna</button>
-</div>
-</dialog>
-<script src="/serein/luna-photo.js?v=1" defer></script>
-<script src="/serein/comparison.js?v=lan-compare-1" defer></script>
+<script src="/serein/comparison.js?v=local-2" defer></script>
 </body>
 </html>

@@ -29,8 +29,12 @@ def supported_edge(mask, parts):
     return candidates[0] if len(candidates) == 1 else None
 
 
+def seam_radius(pixel_count):
+    return max(2, round(24 * math.sqrt(pixel_count / (1024 * 768))))
+
+
 def seam_window(mask, y, x):
-    radius = max(2, round(24 * math.sqrt(mask.size / (1024 * 768))))
+    radius = seam_radius(mask.size)
     top, bottom = max(0, y.min() - radius), y.max() + radius + 1
     left, right = max(0, x.min() - radius), x.max() + radius + 1
     return np.s_[top:bottom, left:right], radius

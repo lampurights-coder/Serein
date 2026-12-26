@@ -1,28 +1,36 @@
-"""Read compatibility for historical snapshots with competing door masks."""
+"""Read compatibility for historical snapshots with competing panel masks."""
 
-from serein.matching.assignment import COMPETING_MASKS, DOOR_FAMILIES, DOOR_LABEL_EVIDENCE, assign
+from serein.matching.assignment import COMPETING_MASKS, DOOR_FAMILIES, DOOR_LABEL_EVIDENCE, FENDER_FAMILIES, assign
 from serein.matching.evidence import pack, unpack
 
 from serein.matching.parts import compatible_side, fuse_links, part_family
 
 
 def repair_saved_doors(snapshot):
+    return repair_saved_panels(snapshot, DOOR_FAMILIES, DOOR_LABEL_EVIDENCE)
+
+
+def repair_saved_panels(snapshot, families, expected_reason):
     """Resolve old unassigned findings from saved SAM and YOLO evidence."""
     local = snapshot["local"]
+    reasons = {COMPETING_MASKS}
+    if families == FENDER_FAMILIES:
+        # Ambiguous SAM/Swin pairing can hide the part conflict in the saved reason.
+        reasons.add("Multiple possible source matches")
     unresolved = [
         f
         for f in local["findings"]
-        if f["assignment"]["part_id"] is None and f["reason"] == COMPETING_MASKS
+        if f["assignment"]["part_id"] is None and f["reason"] in reasons
     ]
-    doors = [part for part in local["parts"] if part["name"] in DOOR_FAMILIES]
-    if not unresolved or {p["name"] for p in doors} != DOOR_FAMILIES:
+    panels = [part for part in local["parts"] if part["name"] in families]
+    if not unresolved or {p["name"] for p in panels} != families:
         return set()
 
     evidence = [e for e in snapshot["evidence"] if e["source_role"].startswith("parts_")]
     by_id = {e["id"]: e for e in evidence}
     reconstructed = []
     summaries = []
-    for part in doors:
+    for part in panels:
         candidates = []
         for eid in part["evidence_ids"]:
             observation = by_id.get(eid)
@@ -39,16 +47,20 @@ def repair_saved_doors(snapshot):
         label = part["name"]
         if part["side"] in {"left", "right"}:
             label = part["side"] + " " + label
-        reconstructed.append(
-            (best["source_role"], label, best["full_score"], unpack(best["binary_mask"]))
-        )
+        outline = unpack(best["binary_mask"])
+        # Sided quarter panels use the union of linked SAM and YOLO masks.
+        if part["name"] == "rear_quarter_panel" and part["side"] in {"left", "right"}:
+            for observation in candidates:
+                if observation["source_role"] == "parts_yolo":
+                    outline |= unpack(observation["binary_mask"])
+        reconstructed.append((best["source_role"], label, best["full_score"], outline))
         summaries.append(part)
 
     if len(reconstructed) < 2:
         return set()
     frame = snapshot["transform"]["working"]
     geometry = fuse_links(reconstructed, evidence, frame)
-    door_masks = [
+    panel_masks = [
         (part | {"id": summary["id"]}, raw[3])
         for part, summary, raw in zip(geometry, summaries, reconstructed)
     ]
@@ -57,18 +69,18 @@ def repair_saved_doors(snapshot):
         layers = snapshot["layers"][finding["id"]]
         damage = unpack(layers["damage"])
         # Old reports only saved raw observations. Do not ignore a third
-        # competing panel (for example glass nested in both door masks).
+        # competing panel (for example glass nested in both panel masks).
         if any(
-            part_family(e["native_class"])[0] not in DOOR_FAMILIES
+            part_family(e["native_class"])[0] not in families
             and (unpack(e["binary_mask"]) & damage).sum() >= 0.15 * damage.sum()
             for e in evidence
         ):
             continue
-        owners = assign(damage, door_masks, threshold=0.15)
+        owners = assign(damage, panel_masks, threshold=0.15)
         if len(owners) != 1:
             continue
         part, portion, share, state, reason = owners[0]
-        if reason != DOOR_LABEL_EVIDENCE:
+        if reason != expected_reason:
             continue
         finding["assignment"].update(
             part_id=part["id"],
@@ -78,7 +90,9 @@ def repair_saved_doors(snapshot):
             confidence="high",
             share=share,
         )
-        finding.update(ownership_state=state, reason=reason)
+        finding["ownership_state"] = state
+        if finding["reason"] == COMPETING_MASKS:
+            finding["reason"] = reason
         layers.update(part=part["mask"], intersection=pack(portion, frame=frame))
         snapshot.get("contested_parts", {}).pop(part["id"], None)
         repaired.add(finding["id"])

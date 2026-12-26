@@ -4,18 +4,20 @@ from ipaddress import IPv4Address, IPv4Network
 import re
 
 from fastapi import Request
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.responses import JSONResponse
 from serein.settings import MAX_UPLOAD_BYTES as MAX
 
 
 TRUSTED_CLIENTS = {"192.168.20.16", "192.168.10.10", "127.0.0.1"}
 LAN_NETWORKS = (IPv4Network("192.168.10.0/24"), IPv4Network("192.168.20.0/24"))
-LAN_PAGES = {"/", "/serein", "/parts", "/fusion", "/health", "/logo.png"}
-LAN_PAGES.update({"/serein/compare", "/serein/comparison.js", "/serein/luna-photo.js", "/v3/session"})
-LAN_PREDICTIONS = {"/predict", "/predict/fusion", "/v3/inspections"}
+LAN_PAGES = {
+    "/", "/serein/compare", "/serein/comparison.js", "/v3/session", "/health", "/config",
+    "/monitoring", "/docs", "/redoc", "/openapi.json",
+}
+LAN_PREDICTIONS = {"/test-image", "/car-part", "/car-damage", "/merge-car-damage-part", "/v3/inspections"}
 LAN_INSPECTION = re.compile(
     r"/v3/inspections/[a-f0-9]{32}"
-    r"(?:/(?:baseline|original|groups|pick|panels/[^/]+/(?:tiles|damage)|findings/[^/]+/image))?"
+    r"(?:/(?:archive(?:/metadata)?|baseline|original|groups|pick|panels/[^/]+/(?:tiles|damage)|findings/[^/]+/image))?"
 )
 
 
@@ -39,11 +41,10 @@ async def guard(request: Request, call_next):
             return JSONResponse({"detail": "Private service"}, 403)
         path = request.url.path
         method = request.method
-        if method in {"GET", "HEAD"} and path in {"/", "/serein"}:
-            return RedirectResponse("/fusion")
         if not (
             (method in {"GET", "HEAD"} and (path in LAN_PAGES or LAN_INSPECTION.fullmatch(path)))
-            or (method == "POST" and path in LAN_PREDICTIONS)
+            or (method == "POST" and (path in LAN_PREDICTIONS or (path.endswith("/archive") and LAN_INSPECTION.fullmatch(path))))
+            or (method in {"GET", "HEAD"} and path in {"/serein", "/prices", "/vlm-call"})
         ):
             return JSONResponse({"detail": "This route is restricted to the owner workstation"}, 403)
     if request.method == "POST":

@@ -13,6 +13,7 @@ from serein.review import attempts
 from serein.review.legacy import LegacyLedger
 from serein.review.policy import Policy
 from serein.review.provider import Provider
+from serein.storage.archive import InspectionArchive, MinioObjects
 from serein.storage.repository import Repository
 from serein.api.routes import make_router
 from serein.matching.snapshot import build
@@ -20,16 +21,18 @@ from serein.matching.parts import part_family
 from serein.review.workflow import Workflow
 
 
-def register(app, root, engine, storage, luna, predict, assemble, telemetry):
+def register(app, root, engine, storage, luna, predict, assemble, telemetry, *, local_only=False):
     """Register once, without reading weights or opening the database at import."""
     original_lifespan = app.router.lifespan_context
     access = OwnerAccess.configured() if os.environ.get("SEREIN_REVIEW_V3") == "1" else None
-    repo = Repository(storage.DB)
+    objects = MinioObjects.configured() if access else None
+    repo = Repository(storage.DB, archive_enabled=objects is not None)
+    archive = InspectionArchive(repo, objects) if objects is not None else None
     workflow = (
         Workflow(
             repo, Policy.configured(access.owner), Provider(luna), observe=telemetry.observe_comparison
         )
-        if access
+        if access and not local_only
         else None
     )
 
@@ -37,14 +40,24 @@ def register(app, root, engine, storage, luna, predict, assemble, telemetry):
     async def lifespan(instance):
         storage.setup()
         repo.setup()
-        attempts.setup(repo)
-        luna.ledger = LegacyLedger(repo)
+        if archive:
+            repo.requeue_legacy_archives()
+        if not local_only:
+            attempts.setup(repo)
+            luna.ledger = LegacyLedger(repo)
         async with original_lifespan(instance):
             if workflow:
                 await workflow.recover()
-            yield
-            if workflow and workflow.jobs:
-                await asyncio.gather(*list(workflow.jobs), return_exceptions=True)
+            stop_archive = asyncio.Event()
+            archive_task = asyncio.create_task(archive.run(stop_archive)) if archive else None
+            try:
+                yield
+            finally:
+                if archive_task:
+                    stop_archive.set()
+                    await archive_task
+                if workflow and workflow.jobs:
+                    await asyncio.gather(*list(workflow.jobs), return_exceptions=True)
 
     app.router.lifespan_context = lifespan
     if not access:
@@ -98,6 +111,8 @@ def register(app, root, engine, storage, luna, predict, assemble, telemetry):
             },
             workflow,
             lan_guests=True,
+            archive=archive,
+            local_only=local_only,
         )
     )
     app.add_api_route(
@@ -108,8 +123,9 @@ def register(app, root, engine, storage, luna, predict, assemble, telemetry):
         lambda: FileResponse(root / "web/comparison.js", media_type="text/javascript"),
         include_in_schema=False,
     )
-    app.add_api_route(
-        "/serein/luna-photo.js",
-        lambda: FileResponse(root / "web/luna-photo.js", media_type="text/javascript"),
-        include_in_schema=False,
-    )
+    if not local_only:
+        app.add_api_route(
+            "/serein/luna-photo.js",
+            lambda: FileResponse(root / "web/luna-photo.js", media_type="text/javascript"),
+            include_in_schema=False,
+        )

@@ -4,6 +4,7 @@ from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 import shutil
 import sqlite3
+import time
 from threading import RLock
 
 from fastapi import HTTPException
@@ -25,6 +26,13 @@ CREATE TABLE IF NOT EXISTS review_v3_inspection (
     UNIQUE(owner,input_digest,settings_json)
 );
 CREATE INDEX IF NOT EXISTS review_v3_owner ON review_v3_inspection(owner,created_time);
+CREATE TABLE IF NOT EXISTS review_v3_archive (
+    inspection_id TEXT PRIMARY KEY REFERENCES review_v3_inspection(inspection_id),
+    attempts INTEGER NOT NULL DEFAULT 0,
+    next_attempt REAL NOT NULL DEFAULT 0,
+    manifest_key TEXT,
+    last_error TEXT
+);
 """
 
 
@@ -33,10 +41,11 @@ def now():
 
 
 class Repository:
-    def __init__(self, path, *, disk_floor=DISK_FLOOR):
+    def __init__(self, path, *, disk_floor=DISK_FLOOR, archive_enabled=False):
         self.path = path
         self.disk_floor = disk_floor
         self.writer = RLock()
+        self.archive_enabled = archive_enabled
 
     def connect(self):
         connection = sqlite3.connect(self.path, timeout=8)
@@ -89,7 +98,60 @@ class Repository:
                 "ON CONFLICT(owner,input_digest,settings_json) DO NOTHING",
                 (*[getattr(snapshot, k) for k in Snapshot.__dataclass_fields__], original, upright),
             )
+            if self.archive_enabled:
+                connection.execute(
+                    "INSERT OR IGNORE INTO review_v3_archive(inspection_id) "
+                    "SELECT inspection_id FROM review_v3_inspection "
+                    "WHERE owner=? AND input_digest=? AND settings_json=?",
+                    (snapshot.owner, snapshot.input_digest, snapshot.settings_json),
+                )
         return self.matching(snapshot.owner, snapshot.input_digest, snapshot.settings_json)
+
+    def enqueue_archive(self, inspection_id):
+        with self.write() as connection:
+            connection.execute(
+                "INSERT OR IGNORE INTO review_v3_archive(inspection_id) VALUES(?)", (inspection_id,)
+            )
+
+    def requeue_legacy_archives(self):
+        with self.write() as connection:
+            connection.execute(
+                "UPDATE review_v3_archive SET manifest_key=NULL,attempts=0,next_attempt=0,last_error=NULL "
+                "WHERE manifest_key LIKE '%/metadata.json'"
+            )
+
+    def archive_status(self, inspection_id):
+        with closing(self.connect()) as connection:
+            row = connection.execute(
+                "SELECT attempts,manifest_key,last_error FROM review_v3_archive WHERE inspection_id=?",
+                (inspection_id,),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def pending_archive(self):
+        with closing(self.connect()) as connection:
+            return connection.execute(
+                "SELECT a.inspection_id,i.owner,a.attempts FROM review_v3_archive a "
+                "JOIN review_v3_inspection i USING(inspection_id) "
+                "WHERE a.manifest_key IS NULL AND a.next_attempt<=? "
+                "ORDER BY a.next_attempt,i.created_time LIMIT 1",
+                (time.time(),),
+            ).fetchone()
+
+    def retry_archive(self, inspection_id, error, attempts):
+        with self.write() as connection:
+            connection.execute(
+                "UPDATE review_v3_archive SET attempts=?,last_error=?,next_attempt=? "
+                "WHERE inspection_id=? AND manifest_key IS NULL",
+                (attempts, error, time.time() + min(300, 2 ** min(attempts, 9)), inspection_id),
+            )
+
+    def complete_archive(self, inspection_id, key):
+        with self.write() as connection:
+            connection.execute(
+                "UPDATE review_v3_archive SET manifest_key=?,last_error=NULL WHERE inspection_id=?",
+                (key, inspection_id),
+            )
 
     def read(self, owner, inspection_id, *, image=None):
         if image not in {None, "original", "upright"}:

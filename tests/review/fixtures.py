@@ -15,7 +15,7 @@ def rectangle(x, y, width, height):
 def two_doors():
     parts = [('SAM', 'front door', .97, rectangle(4, 4, 42, 52)),
              ('YOLO', 'rear door', .91, rectangle(46, 4, 44, 52))]
-    return parts, rectangle(39, 20, 10, 1)
+    return parts, rectangle(40, 20, 10, 1)
 
 
 def separate_marks():

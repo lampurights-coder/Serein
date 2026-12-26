@@ -9,17 +9,30 @@ BUMPERS = {"front_bumper", "rear_bumper"}
 BUMPER_OWNER = "Overlapping masks identify the same bumper"
 DOOR_FAMILIES = {"front_door", "rear_door"}
 DOOR_LABEL_EVIDENCE = "SAM and YOLO agree on the door label"
+FENDER_FAMILIES = {"front_fender", "rear_quarter_panel"}
+FENDER_EVIDENCE = "SAM and YOLO agree on the panel above the wheel"
+REAR_PANEL_FAMILIES = {"rear_quarter_panel", "trunk_lid"}
+REAR_PANEL_EVIDENCE = "SAM and YOLO agree on the rear panel label"
 TRUNK_LABEL_EVIDENCE = "Nearby rear bumper and tail light identify the trunk lid"
 REAR_CONTEXT = {"rear_bumper", "tail_light"}
 FRONT_CONTEXT = {"front_bumper", "headlight"}
 COMPETING_MASKS = "Competing part masks overlap this damage"
 
 
-def duplicate_door_owner(overlaps, part_masks):
-    """Choose a door only when two near-identical outlines compete and its label is corroborated."""
-    if len(overlaps) != 2 or {part.get("name") for part, _, _ in overlaps} != DOOR_FAMILIES:
+def duplicate_panel_owner(overlaps, part_masks):
+    """Choose a panel only when two near-identical outlines compete and its label is corroborated."""
+    if len(overlaps) != 2:
         return None
-    if any(share < rules.duplicate_door_share for _, _, share in overlaps):
+    names = {part.get("name") for part, _, _ in overlaps}
+    if names == DOOR_FAMILIES:
+        minimum_share, minimum_iou, reason = rules.duplicate_door_share, rules.duplicate_door_iou, DOOR_LABEL_EVIDENCE
+    elif names == FENDER_FAMILIES:
+        minimum_share, minimum_iou, reason = 0.70, 0.85, FENDER_EVIDENCE
+    elif names == REAR_PANEL_FAMILIES:
+        minimum_share, minimum_iou, reason = 0.85, 0.85, REAR_PANEL_EVIDENCE
+    else:
+        return None
+    if any(share < minimum_share for _, _, share in overlaps):
         return None
     first, second = (row[0] for row in overlaps)
     if not compatible_side(first["side"], second["side"]):
@@ -27,10 +40,12 @@ def duplicate_door_owner(overlaps, part_masks):
     supported = [row for row in overlaps if row[0].get("label_corroborated")]
     if len(supported) != 1:
         return None
-    a, b = (part_masks[part["id"]] for part in (first, second))
-    if np.count_nonzero(a & b) < rules.duplicate_door_iou * np.count_nonzero(a | b):
+    if names == FENDER_FAMILIES and supported[0][2] < 0.85:
         return None
-    return supported[0]
+    a, b = (part_masks[part["id"]] for part in (first, second))
+    if np.count_nonzero(a & b) < minimum_iou * np.count_nonzero(a | b):
+        return None
+    return [supported[0]], reason
 
 
 def rear_trunk_owner(overlaps, parts, outlines):
@@ -115,9 +130,9 @@ def direct_portions(mask, parts, threshold=rules.minimum_part_share, *, damage_t
             best = max(overlaps, key=lambda row: (row[2], row[0].get("score", 0)))
             if best[2] >= 0.5:
                 return [best], BUMPER_OWNER
-        door = duplicate_door_owner(overlaps, outlines)
-        if door:
-            return [door], DOOR_LABEL_EVIDENCE
+        duplicate = duplicate_panel_owner(overlaps, outlines)
+        if duplicate:
+            return duplicate
         if damage_type == "dent":
             trunk = rear_trunk_owner(overlaps, parts, outlines)
             if trunk:
@@ -139,7 +154,7 @@ def direct_portions(mask, parts, threshold=rules.minimum_part_share, *, damage_t
 
 
 def scratch_owners(mask, parts, verified_background):
-    matches, reason = direct_portions(mask, parts, threshold=0.90)
+    matches, reason = direct_portions(mask, parts, threshold=0.70)
     if matches:
         return [(part, overlap, share, "direct", reason) for part, overlap, share in matches]
     if reason in {"empty component", COMPETING_MASKS}:
@@ -152,7 +167,7 @@ def scratch_owners(mask, parts, verified_background):
             (part, overlap, share, "seam_supported", "Linked by proximity to the dislocation")
             for part, overlap, share in neighbors
         ]
-    return [(None, mask, None, "seam_unresolved", "Below 90% overlap. No nearby part detected")]
+    return [(None, mask, None, "seam_unresolved", "Below 70% overlap. No nearby part detected")]
 
 
 def assign(mask, parts, threshold=rules.minimum_part_share, *, verified_background=None, damage_type=None):
