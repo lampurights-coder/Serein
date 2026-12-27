@@ -1,0 +1,8 @@
+!.gitignore
+!prompt.txt
+!README.md
+__pycache__/
+.pytest_cache/
+state/
+.env
+*.pyc

@@ -1,0 +1,2 @@
+# One-photo damage assessment
+Use completed Serein MinIO inspections read-only. One explicit Luna request for the whole photo. Identify missing components from supported labels first. Direct replacement for any damage assigned to a windshield or vehicle lamp. For other affected parts Luna chooses integer area 0–60, dislocation 0–10 and distinct damage count 0–30. Sum locally. Replace above 60 and repair otherwise. Preserve uncertain identities for human review. No writes to Serein, original reports or model configuration.
