@@ -30,7 +30,7 @@ def index():
 @router.get("/health", tags=["Service"])
 async def health(request: Request):
     result = await legacy.health(request)
-    return result | {"service": "Serein", "monitoring": "/monitoring", "gpu_live": gpu.read()}
+    return result | {"service": "Serein", "monitoring": "/monitoring", "gpu_live": await asyncio.to_thread(gpu.read)}
 
 
 @router.get("/config", tags=["Service"])

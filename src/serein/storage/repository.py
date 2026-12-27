@@ -76,7 +76,8 @@ class Repository:
     def matching(self, owner, input_digest, settings_json):
         with closing(self.connect()) as connection:
             row = connection.execute(
-                "SELECT * FROM review_v3_inspection WHERE owner=? AND input_digest=? AND settings_json=?",
+                f"SELECT {','.join(Snapshot.__dataclass_fields__)} FROM review_v3_inspection "
+                "WHERE owner=? AND input_digest=? AND settings_json=?",
                 (owner, input_digest, settings_json),
             ).fetchone()
         return self._record(row)

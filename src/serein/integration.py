@@ -55,6 +55,7 @@ def register(app, root, engine, storage, luna, predict, assemble, telemetry, *, 
             finally:
                 if archive_task:
                     stop_archive.set()
+                    archive.wakeup.set()
                     await archive_task
                 if workflow and workflow.jobs:
                     await asyncio.gather(*list(workflow.jobs), return_exceptions=True)
@@ -71,7 +72,7 @@ def register(app, root, engine, storage, luna, predict, assemble, telemetry, *, 
     async def run_local(raw, name, settings):
         from serein.api.routes import error
 
-        storage.space()
+        await asyncio.to_thread(storage.space)
         if engine.lock.locked():
             raise error(429, "gpu_busy", "Another inspection is using the GPU")
         async with engine.lock:
@@ -89,14 +90,13 @@ def register(app, root, engine, storage, luna, predict, assemble, telemetry, *, 
             )
         image, capture = result.pop("_review_capture")
         family = engine.resident.fusion.part_family
-        snapshot, upright = await asyncio.to_thread(
-            build, image, capture, raw, result["rotation"], family, settings["damage_conf"]
+        # Both jobs consume independent evidence after the GPU lock is released.
+        (snapshot, upright), (baseline, _, _) = await asyncio.gather(
+            asyncio.to_thread(build, image, capture, raw, result["rotation"], family, settings["damage_conf"]),
+            asyncio.to_thread(assemble, result, "car-damage", name, settings["damage_conf"], settings["parts_conf"]),
         )
         labels = set(engine.resident.sam.prompts) | set(engine.resident.yolo.names)
         snapshot["taxonomy"] = sorted({part_family(label, family)[0] for label in labels})
-        baseline, _, _ = await asyncio.to_thread(
-            assemble, result, "car-damage", name, settings["damage_conf"], settings["parts_conf"]
-        )
         telemetry.observe(baseline | {"mode": "comparison-local"})
         return baseline, snapshot, upright
 

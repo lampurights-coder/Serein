@@ -121,7 +121,7 @@ def make_router(repository, access, predictor, versions, workflow=None, *, lan_g
         access.owner_for(request)
         return {"status": "ready", "csrf": access.request_token(request.cookies[COOKIE])}
 
-    def document(record, *, attempt_id=None, reason=None, reused=False):
+    def document(record, *, attempt_id=None, reason=None, reused=False, initial=False):
         snapshot, repaired = read_report(record.snapshot_json)
         local = snapshot["local"]
         base = f"/v3/inspections/{record.inspection_id}"
@@ -148,6 +148,8 @@ def make_router(repository, access, predictor, versions, workflow=None, *, lan_g
             # A stored Luna rename or assignment can differ from the local finding.
             visible = {f["id"] for f in comparison["findings"] if not paint_damage_on_unpainted_part(f) and not incompatible_dent(f)}
             retain_findings(comparison, visible)
+        if initial and reason is None:
+            reason = "preview_required" if local["findings"] or local["joints"] else "no_eligible_damage"
         if reason and selected is None:
             stored_reason = reason
             status = (
@@ -182,53 +184,54 @@ def make_router(repository, access, predictor, versions, workflow=None, *, lan_g
         review_mode: Literal["auto", "local"] = Form("auto"),
         owner: str = Depends(inspection_owner),
     ):
+        record, existing = await inspect_record(file, parts_conf, damage_conf, adaptive, rotation, owner)
+        reason = "local_only" if local_only or is_guest(request) or review_mode == "local" else None
+        result = await asyncio.to_thread(document, record, initial=True, reason=reason, reused=existing)
+        polling(response, result)
+        return result
+
+    async def inspect_record(file, parts_conf, damage_conf, adaptive, rotation, owner):
         if rotation not in {-1, 0, 90, 180, 270}:
             raise error(422, "rotation", "Invalid rotation")
         content = await file.read(MAX + 1)
         if len(content) > MAX:
             raise error(413, "photo_size", "Maximum upload size is 16 MiB")
-        await asyncio.to_thread(inspect_photo, content)
         settings = dict(
             parts_conf=parts_conf, damage_conf=damage_conf, adaptive=adaptive, rotation=rotation
         )
         settings_json = canonical({"settings": settings, "versions": versions})
-        checksum = digest(content)
-        record = repository.matching(owner, checksum, settings_json)
+
+        def lookup():
+            inspect_photo(content)
+            checksum = digest(content)
+            return checksum, repository.matching(owner, checksum, settings_json)
+
+        def reserve():
+            with repository.write(2 * len(content)):
+                pass
+
+        def save(baseline, snapshot, upright):
+            record = Snapshot(
+                uuid4().hex, owner, checksum, settings_json, canonical(baseline), canonical(snapshot), now()
+            )
+            return repository.save(record, content, upright)
+
+        checksum, record = await asyncio.to_thread(lookup)
         existing = record is not None
         if record is None:
             if local_slot.locked():
                 raise error(429, "local_busy", "Another inspection is running")
             async with local_slot:
-                with repository.write(2 * len(content)):
-                    pass
+                await asyncio.to_thread(reserve)
                 name = PurePosixPath((file.filename or "photo").replace(chr(92), "/")).name[:160]
                 baseline, snapshot, upright = await predictor(content, name, settings)
-                record = repository.save(
-                    Snapshot(
-                        uuid4().hex,
-                        owner,
-                        checksum,
-                        settings_json,
-                        canonical(baseline),
-                        canonical(snapshot),
-                        now(),
-                    ),
-                    content,
-                    upright,
-                )
-        if archive and existing and repository.archive_status(record.inspection_id) is None:
-            repository.enqueue_archive(record.inspection_id)
-        snapshot, _ = read_report(record.snapshot_json)
-        local = snapshot["local"]
-        if local_only or is_guest(request) or review_mode == "local":
-            reason = "local_only"
-        elif local["findings"] or local["joints"]:
-            reason = "preview_required"
-        else:
-            reason = "no_eligible_damage"
-        result = document(record, reason=reason, reused=existing)
-        polling(response, result)
-        return result
+                record = await asyncio.to_thread(save, baseline, snapshot, upright)
+            if archive:
+                archive.wakeup.set()
+        elif archive and await asyncio.to_thread(repository.archive_status, record.inspection_id) is None:
+            await asyncio.to_thread(repository.enqueue_archive, record.inspection_id)
+            archive.wakeup.set()
+        return record, existing
 
     def polling(response, result):
         if result["review_status"] in {"queued", "running"}:
@@ -282,12 +285,13 @@ def make_router(repository, access, predictor, versions, workflow=None, *, lan_g
         }
 
     @router.post("/inspections/{inspection_id}/archive", status_code=202)
-    def request_archive(inspection_id: str, owner: str = Depends(inspection_owner)):
-        record = repository.read(owner, inspection_id)
+    async def request_archive(inspection_id: str, owner: str = Depends(inspection_owner)):
+        record = await asyncio.to_thread(repository.read, owner, inspection_id)
         if archive is None:
             raise error(503, "archive_disabled", "Inspection archive is unavailable")
-        repository.enqueue_archive(record.inspection_id)
-        return describe_archive(record)
+        await asyncio.to_thread(repository.enqueue_archive, record.inspection_id)
+        archive.wakeup.set()
+        return await asyncio.to_thread(describe_archive, record)
 
     @router.get("/inspections/{inspection_id}/archive")
     def archive_status(inspection_id: str, owner: str = Depends(inspection_owner)):
@@ -477,14 +481,13 @@ def make_router(repository, access, predictor, versions, workflow=None, *, lan_g
         owner = access.owner if is_trusted(request) else inspection_owner(request)
         if archive is None:
             raise error(503, "archive_disabled", "Inspection archive is unavailable")
-        report = await upload(request, response, file, parts_conf, damage_conf, adaptive, rotation, "local", owner)
-        record = repository.read(owner, report["inspection_id"])
-        job = describe_archive(record)
+        record, _ = await inspect_record(file, parts_conf, damage_conf, adaptive, rotation, owner)
+        job = await asyncio.to_thread(describe_archive, record)
         for _ in range(8):
             if job["status"] == "complete":
                 break
             await asyncio.sleep(0.25)
-            job = describe_archive(record)
+            job = await asyncio.to_thread(describe_archive, record)
         if job["status"] != "complete":
             response.status_code = 202
             response.headers["Retry-After"] = "2"

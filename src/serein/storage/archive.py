@@ -1,6 +1,7 @@
 """Archive saved inspections to a private MinIO bucket."""
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from io import BytesIO
 import json
@@ -86,6 +87,7 @@ class InspectionArchive:
     def __init__(self, repository, objects):
         self.repo = repository
         self.objects = objects
+        self.wakeup = asyncio.Event()
 
     def publish(self, record):
         prefix = object_prefix(record)
@@ -101,7 +103,7 @@ class InspectionArchive:
                 part_masks.setdefault(pid, layer["part"])
 
         raw = {e["id"]: e for e in snapshot["evidence"] if e["source_role"].startswith("parts_")}
-        for part in parts:
+        def publish_part(part):
             pid = part["id"]
             packed = part_masks.get(pid)
             if not packed:
@@ -118,12 +120,18 @@ class InspectionArchive:
                 label = part["side"] + " " + label
             self.objects.put(f"{prefix}/parts/{pid}.json", segment_json({"label": label}, packed), "application/json")
 
-        for finding in findings:
+        def publish_damage(finding):
             fid = finding["id"]
             pid = finding["assignment"]["part_id"]
             data = {"label": finding["damage_type"], "part": f"parts/{pid}.json" if pid else None}
             self.objects.put(f"{prefix}/damage/{fid}.json",
                              segment_json(data, layers[fid]["damage"]), "application/json")
+
+        # Bound full-resolution mask buffers. Finish each stage before its dependents.
+        # Consuming the iterators propagates any failure to the durable retry queue.
+        with ThreadPoolExecutor(max_workers=3, thread_name_prefix="archive-json") as pool:
+            list(pool.map(publish_part, parts))
+            list(pool.map(publish_damage, findings))
 
         image_key = f"{prefix}/image.png"
         upright = self.repo.read(record.owner, record.inspection_id, image="upright")
@@ -132,13 +140,15 @@ class InspectionArchive:
 
     async def run(self, stop):
         while not stop.is_set():
+            # Clear before checking SQLite so an insert during the check is never lost.
+            self.wakeup.clear()
             try:
                 if await asyncio.to_thread(self.process_one):
                     continue
             except Exception:
                 LOG.exception("Inspection archive worker could not update its queue")
             try:
-                await asyncio.wait_for(stop.wait(), timeout=1)
+                await asyncio.wait_for(self.wakeup.wait(), timeout=1)
             except TimeoutError:
                 pass
 

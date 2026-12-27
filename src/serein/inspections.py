@@ -87,11 +87,11 @@ async def handle(mode, file, conf, parts_conf, adaptive, rotation, force, output
         raise HTTPException(422, "Invalid rotation or prompt setting")
     if pending.locked() or worker.lock.locked() or (mode == "vlm-call" and review_lock.locked()):
         raise HTTPException(429, "Another inspection is running. Try again shortly.")
-    storage.space()
     async with pending:
         if mode == "vlm-call":
             await review_lock.acquire()
         try:
+            await asyncio.to_thread(storage.space)
             data = await file.read(worker.MAX + 1)
             if len(data) > worker.MAX:
                 raise HTTPException(413, "Maximum 16 MiB.")
