@@ -10,6 +10,7 @@ const title = text => (text || "").replaceAll("_", " ");
 const partLabel = a => (["left", "right"].includes(a.side) ? a.side + " " : "") + title(a.name);
 
 function seamSelection(row) {
+    if (row?.damage_type === "missing part") return "Missing part / Mask only";
     if (row?.seamGroup) return "Linked by proximity to " + row.members.map(m => partLabel(m.assignment)).join(", ") + ".";
     if (row?.ownership_state === "edge_supported" && row.damage_type === "dislocation") return "Linked by proximity to " + partLabel(row.assignment) + ".";
     return null;
@@ -64,7 +65,7 @@ function render(value) {
     if (!$("photo").hasAttribute("src")) $("photo").src = value.original_url;
     const shown = value.local;
     for (const button of $("layers").querySelectorAll("button:not([data-layer=original])")) {
-        button.disabled = !shown.findings.some(r => button.dataset.layer==="damage" || r.assignment.part_id);
+        button.disabled = (selected?.damage_type === "missing part" && button.dataset.layer !== "damage") || !shown.findings.some(r => button.dataset.layer==="damage" || r.assignment.part_id);
     }
     const parts = Object.fromEntries(shown.parts.map(p => [p.id, p]));
     const panels = new Map();
@@ -88,7 +89,7 @@ function render(value) {
         const note = row.ownership_state === "edge_supported" ? " \u00b7 Edge-supported" : "";
         pick.textContent = row.seamGroup
             ? "Dislocation \u00b7 " + row.members.length + " linked parts \u00b7 " + row.damage_confidence + note
-            : name + " \u00b7 " + title(row.damage_type) + " \u00b7 " + row.damage_confidence + note;
+            : (row.damage_type === "missing part" ? "" : name + " \u00b7 ") + title(row.damage_type) + " \u00b7 " + row.damage_confidence + note;
         const k = key(row);
         positions.set(k,(positions.get(k)||0)+1);
         const details = [];

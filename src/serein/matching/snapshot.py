@@ -98,6 +98,8 @@ def build(image, capture, original, angle, family=None, damage_threshold=None):
     )
     suppress_dots(snapshot)
     resolve_lamps(snapshot)
+    resolve_nested_paint(snapshot)
+    resolve_bumper_cracks(snapshot)
     filter_incompatible_parts(snapshot, parts)
     normalize_parts(snapshot)
     return snapshot, upright.getvalue()
@@ -216,8 +218,11 @@ def read_snapshot(snapshot_json):
         changed.update(repaired)
         obsolete_links.update(dict.fromkeys(front_links, FRONT_PANEL_REASON))
     changed.update(resolve_lamps(snapshot))
+    changed.update(resolve_nested_paint(snapshot))
+    changed.update(resolve_bumper_cracks(snapshot))
     filter_incompatible_parts(snapshot, obsolete_links=obsolete_links)
     changed.update(normalize_parts(snapshot))
+    changed.update(mask_only_vacancies(snapshot))
     return snapshot, changed & snapshot["layers"].keys()
 
 
@@ -270,6 +275,96 @@ def paint_damage_on_unpainted_part(finding):
 
 
 OUTSIDE_VEHICLE = "Damage has zero overlap with the detected vehicle area"
+
+
+def resolve_bumper_cracks(snapshot):
+    """Resolve only duplicate front/rear bumper outlines with one corroborated label."""
+    local = snapshot["local"]
+    masks = snapshot.get("part_masks", {})
+    pending = [f for f in local["findings"] if f["damage_type"] == "crack"
+               and not f["assignment"]["part_id"] and f.get("reason") == COMPETING_MASKS]
+    if not pending or not masks:
+        return set()
+    evidence = {e["id"]: e for e in snapshot["evidence"] if e["source_role"].startswith("parts_")}
+    repaired = set()
+    for f in pending:
+        layer = snapshot["layers"][f["id"]]
+        damage = unpack(layer["damage"])
+        hits = []
+        for part in local["parts"]:
+            if part["id"] not in masks:
+                continue
+            outline = unpack(masks[part["id"]])
+            share = np.count_nonzero(damage & outline) / layer["damage"]["area"]
+            if share >= rules.minimum_part_share:
+                hits.append((part, outline, share))
+        if len(hits) != 2 or {p["name"] for p, _, _ in hits} != BUMPERS:
+            continue
+        a, b = (outline for _, outline, _ in hits)
+        if min(h[2] for h in hits) < .90 or np.count_nonzero(a & b) < .85 * np.count_nonzero(a | b):
+            continue
+        supported = []
+        for part, outline, share in hits:
+            sources = set()
+            for eid in part["evidence_ids"]:
+                row = evidence.get(eid)
+                if not row or part_family(row["native_class"])[0] != part["name"]:
+                    continue
+                raw = unpack(row["binary_mask"])
+                if np.count_nonzero(raw & outline) >= .50 * np.count_nonzero(raw | outline):
+                    sources.add(row["source_role"])
+            if {"parts_sam", "parts_yolo"} <= sources:
+                supported.append((part, outline, share))
+        if len(supported) != 1:
+            continue
+        owner, outline, share = supported[0]
+        f["assignment"].update(part_id=owner["id"], name=owner["name"], side=owner["side"],
+                               share=share, source="local", confidence="high")
+        f.update(ownership_state="direct", reason="SAM and YOLO agree on the bumper label")
+        layer.update(part=masks[owner["id"]], intersection=pack(damage & outline))
+        repaired.add(f["id"])
+    local["unassigned"] = [fid for fid in local["unassigned"] if fid not in repaired]
+    return repaired
+
+
+def resolve_nested_paint(snapshot):
+    """Break a bumper/fender tie only when both SAM outlines claim the same surface."""
+    local = snapshot["local"]
+    pending = [f for f in local["findings"] if f["damage_type"] == "paint damage"
+               and not f["assignment"]["part_id"] and f.get("reason") == COMPETING_MASKS]
+    masks = snapshot.get("part_masks", {})
+    if not pending or not masks:
+        return set()
+    sam = {e["id"]: e for e in snapshot["evidence"] if e["source_role"] == "parts_sam"}
+    panels = [(p, unpack(masks[p["id"]])) for p in local["parts"] if p["id"] in masks]
+    repaired = set()
+    for finding in pending:
+        layer = snapshot["layers"][finding["id"]]
+        damage = unpack(layer["damage"])
+        hits = []
+        for panel, outline in panels:
+            share = int(np.count_nonzero(damage & outline)) / layer["damage"]["area"]
+            if share < rules.minimum_part_share:
+                continue
+            # Evidence links can include other labels. Use only this exact SAM prediction.
+            score = max((sam[e]["full_score"] for e in panel["evidence_ids"] if e in sam
+                         and part_family(sam[e]["native_class"])[0] == panel["name"]
+                         and sam[e]["binary_mask"] == masks[panel["id"]]), default=None)
+            hits.append((score, share, panel, outline))
+        if len(hits) != 2 or {h[2]["name"] for h in hits} != {"front_bumper", "front_fender"}:
+            continue
+        if any(score is None or share < .70 for score, share, _, _ in hits):
+            continue
+        (score, share, owner, mask), (second, _, _, other) = sorted(hits, key=lambda h: -h[0])
+        if score - second < .20 or np.count_nonzero(mask & other) < .90 * min(mask.sum(), other.sum()):
+            continue
+        finding["assignment"].update(part_id=owner["id"], name=owner["name"], side=owner["side"],
+                                     share=share, source="local", confidence="medium")
+        finding.update(ownership_state="direct", reason="Stronger SAM prediction on nested bumper and fender masks")
+        layer.update(part=masks[owner["id"]], intersection=pack(damage & mask))
+        repaired.add(finding["id"])
+    local["unassigned"] = [fid for fid in local["unassigned"] if fid not in repaired]
+    return repaired
 
 
 def resolve_lamps(snapshot):
@@ -418,6 +513,35 @@ def filter_incompatible_parts(snapshot, parts=None, *, obsolete_links=()):
             )
 
     remove_links(snapshot, removed)
+
+
+def mask_only_vacancies(snapshot):
+    # Keep ownership internally for hood and off-car checks. An empty space
+    # identifies no component, even when it overlaps a detected lamp or panel.
+    local = snapshot["local"]
+    changed = set()
+    seen = set()
+    duplicates = {}
+    for finding in local["findings"]:
+        if finding["damage_type"] != "missing part":
+            continue
+        fid = finding["id"]
+        defect = finding.get("defect_id") or fid
+        if defect in seen:
+            duplicates[fid] = "Same vacancy already displayed"
+            continue
+        seen.add(defect)
+        finding["assignment"].update(part_id=None, name=None, side="unknown", source="unassigned",
+                                     confidence="unknown", share=None)
+        finding.update(ownership_state="uncertain_vehicle", reason="Missing part mask only")
+        snapshot["layers"][fid].update(part=None, intersection=None)
+        if fid not in local["unassigned"]:
+            local["unassigned"].append(fid)
+        changed.add(fid)
+    remove_links(snapshot, duplicates)
+    if seen:
+        snapshot["missing"] = assessments(local["findings"], snapshot["layers"])
+    return changed
 
 
 def read_report(snapshot_json):

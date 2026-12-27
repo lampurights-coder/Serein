@@ -438,3 +438,80 @@ def test_report_filters_single_model_light_links_only(photo, entry):
     assert report["evidence"] == original["evidence"]
     if photo == "045570":
         assert any(f["assignment"]["name"] == "headlight" and f["agreement"] == "both" for f in expected)
+
+
+@pytest.mark.parametrize("entry", ["new_inspection", "reopened_inspection"])
+def test_074032_nested_paint_belongs_to_front_fender(entry):
+    case = json.loads(PHOTO_CASE.with_name("074032.json").read_text())
+    saved = case["saved"]
+    result = rebuild_inspection(case) if entry == "new_inspection" else read_snapshot(json.dumps(saved))[0]
+    paint = [f for f in result["local"]["findings"] if f["damage_type"] == "paint damage"]
+    assert len(paint) == 2
+    fender = unpack(saved["part_masks"]["P14"])
+    for f in paint:
+        a = f["assignment"]
+        assert a["name"] == "front_fender"
+        assert f["id"] not in result["local"]["unassigned"]
+        layer = result["layers"][f["id"]]
+        damage = unpack(layer["damage"])
+        assert np.array_equal(unpack(layer["part"]), fender)
+        assert np.array_equal(unpack(layer["intersection"]), fender & damage)
+        assert a["share"] == pytest.approx(fender[damage].mean())
+
+
+def test_074032_tied_scores_or_non_nested_panels_stay_unresolved():
+    from serein.matching.evidence import pack
+    for variant in ("tie", "separate"):
+        saved = json.loads(PHOTO_CASE.with_name("074032.json").read_text())["saved"]
+        for e in saved["evidence"]:
+            if e["id"] == "parts_sam-1":
+                if variant == "tie":
+                    e["full_score"] = .82
+                else:
+                    bumper = unpack(saved["part_masks"]["P9"])
+                    bumper[100:470, :] = False
+                    bumper[550:730, 200:425] = True
+                    saved["part_masks"]["P9"] = e["binary_mask"] = pack(bumper)
+        result, _ = read_snapshot(json.dumps(saved))
+        assert {"F1", "F2"} <= set(result["local"]["unassigned"])
+
+
+@pytest.mark.parametrize("entry", ["new_inspection", "reopened_inspection"])
+def test_046435_crack_on_corroborated_front_bumper(entry):
+    case = json.loads(PHOTO_CASE.with_name("046435.json").read_text())
+    saved = case["saved"]
+    result = rebuild_inspection(case) if entry == "new_inspection" else read_snapshot(json.dumps(saved))[0]
+    crack, = [f for f in result["local"]["findings"] if f["damage_type"] == "crack"]
+    assert crack["assignment"]["name"] == "front_bumper"
+    assert crack["assignment"]["share"] == 1.0
+    assert crack["id"] not in result["local"]["unassigned"]
+    layer = result["layers"][crack["id"]]
+    assert layer["part"] == saved["part_masks"]["P12"]
+    assert np.array_equal(unpack(layer["intersection"]), unpack(layer["damage"]))
+
+
+def test_046435_no_bumper_guess_without_yolo():
+    saved = json.loads(PHOTO_CASE.with_name("046435.json").read_text())["saved"]
+    saved["evidence"] = [e for e in saved["evidence"] if e["id"] != "parts_yolo-1"]
+    for p in saved["local"]["parts"]:
+        p["evidence_ids"] = [eid for eid in p["evidence_ids"] if eid != "parts_yolo-1"]
+    result, _ = read_snapshot(json.dumps(saved))
+    assert "F18" in result["local"]["unassigned"]
+
+
+def test_missing_mask_only_preserves_damage_and_no_panel_reference():
+    from serein.matching.snapshot import read_report
+    case = json.loads(PHOTO_CASE.with_name("074032.json").read_text())
+    saved = case["saved"]
+    row = saved["local"]["findings"][0]
+    fid = row["id"]
+    row["damage_type"] = "missing part"
+    row["assignment"].update(name="front_fender", part_id="P14", share=1.0)
+    saved["layers"][fid].update(part=saved["part_masks"]["P14"], intersection=saved["layers"][fid]["damage"])
+    report, _ = read_report(json.dumps(saved))
+    item = next(f for f in report["local"]["findings"] if f["id"] == fid)
+    assert item["assignment"]["part_id"] is item["assignment"]["name"] is None
+    assert report["layers"][fid]["damage"] == saved["layers"][fid]["damage"]
+    assert report["layers"][fid]["intersection"] is report["layers"][fid]["part"] is None
+    assert fid in report["local"]["unassigned"]
+    assert all(m["expected_part"] is None for m in report["missing"])

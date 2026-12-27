@@ -33,6 +33,9 @@ def damage_key(label):
 def confirmed_links(items, peers):
     """Require the same damage on the same light or front windshield only."""
     for row, mask in items:
+        if row["damage"] == "missing part":
+            yield dict(row, parts=[]), mask
+            continue
         keep = []
         for link in row["parts"]:
             name = link["part"]
@@ -65,6 +68,9 @@ def group(a, b):
     links = []
     for i, x in enumerate(a):
         for j, y in enumerate(b, len(a)):
+            # A vacancy must not inherit a neighboring defect's part in a group.
+            if (x[0]["damage"] == "missing part") != (y[0]["damage"] == "missing part"):
+                continue
             overlap = iou(x, y)
             if overlap >= THRESHOLD:
                 parent[find(j)] = find(i)

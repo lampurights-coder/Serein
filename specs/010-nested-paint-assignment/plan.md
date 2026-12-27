@@ -1,0 +1,3 @@
+# Plan
+
+Use Python and NumPy in src/serein/matching/snapshot.py on the 3090. Before compatibility filtering, inspect only competing paint assignments with exactly two qualifying owners, front bumper and front fender. Require at least 90% containment of the smaller part, at least 70% damage coverage by each, and matching SAM outlines with a score gap of at least 0.20. Take the stronger owner, keep confidence medium, and reconstruct its part and intersection layers. Increment config/matching.yaml version. Keep original evidence and archive records. Test via tests/review/test_photo_matching.py and a fresh live upload.
