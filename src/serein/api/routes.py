@@ -21,7 +21,7 @@ from serein.models import Snapshot, canonical, digest
 from serein.storage.repository import now
 from serein.storage.archive import object_prefix
 from fastapi.responses import JSONResponse
-from serein.matching.snapshot import paint_damage_on_unpainted_part, read_snapshot, retain_findings
+from serein.matching.snapshot import incompatible_dent, paint_damage_on_unpainted_part, read_snapshot, retain_findings
 
 MAX = 16 * 1024**2
 
@@ -146,7 +146,7 @@ def make_router(repository, access, predictor, versions, workflow=None, *, lan_g
             comparison["unassigned"] = [fid for fid in comparison["unassigned"] if fid not in repaired]
         if comparison:
             # A stored Luna rename or assignment can differ from the local finding.
-            visible = {f["id"] for f in comparison["findings"] if not paint_damage_on_unpainted_part(f)}
+            visible = {f["id"] for f in comparison["findings"] if not paint_damage_on_unpainted_part(f) and not incompatible_dent(f)}
             retain_findings(comparison, visible)
         if reason and selected is None:
             stored_reason = reason

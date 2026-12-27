@@ -1,6 +1,6 @@
 from .policy import rules
 from .saved_doors import repair_saved_doors, repair_saved_panels
-from .saved_trunk import repair_saved_trunk
+from .saved_trunk import consolidate_trunks, repair_saved_trunk
 from dataclasses import asdict
 import io
 import json
@@ -11,7 +11,7 @@ from PIL import Image
 from scipy import ndimage
 
 from serein.matching.assignment import (
-    BUMPERS, COMPETING_MASKS, BUMPER_OWNER, REAR_PANEL_FAMILIES, REAR_PANEL_EVIDENCE,
+    WHEEL_PARTS, WINDSHIELD_PARTS, BUMPERS, COMPETING_MASKS, BUMPER_OWNER, REAR_PANEL_FAMILIES, REAR_PANEL_EVIDENCE,
     FENDER_FAMILIES, FENDER_EVIDENCE,
 )
 from serein.matching.edges import seam_radius
@@ -97,6 +97,7 @@ def build(image, capture, original, angle, family=None):
     )
     suppress_dots(snapshot)
     filter_incompatible_parts(snapshot, parts)
+    normalize_trunks(snapshot)
     return snapshot, upright.getvalue()
 
 
@@ -117,6 +118,19 @@ def suppress_dots(snapshot):
         for fid, layer in layers.items()
         if max(layer["damage"]["box"][2:]) <= limit
     }
+    # A single dent prediction may also contain disconnected flecks. Use its
+    # original area, never the smaller portion assigned to an individual part.
+    source_sizes = {row["id"]: row["pixel_count"] for row in snapshot.get("evidence", [])}
+    for finding in snapshot["local"]["findings"]:
+        if finding["damage_type"] != "dent" or finding.get("agreement") == "both":
+            continue
+        fid = finding["id"]
+        damage = layers[fid]["damage"]
+        area = damage["area"]
+        span = max(damage["box"][2:])
+        fragment = any(source_sizes.get(eid, 0) >= area * 100 for eid in finding.get("evidence_ids", []))
+        if fragment and area <= (2 * limit) ** 2 and span <= 2.5 * limit:
+            dots[fid] = area
     if not dots:
         return
     for fid in dots:
@@ -200,13 +214,18 @@ def read_snapshot(snapshot_json):
         changed.update(repaired)
         obsolete_links.update(dict.fromkeys(front_links, FRONT_PANEL_REASON))
     filter_incompatible_parts(snapshot, obsolete_links=obsolete_links)
+    changed.update(normalize_trunks(snapshot))
     return snapshot, changed & snapshot["layers"].keys()
 
-WHEEL_PARTS = {"wheel", "front_wheel", "rear_wheel", "tire", "tyre", "front_tire", "rear_tire", "front_tyre", "rear_tyre", "rim"}
-WINDSHIELD_PARTS = {
-    "front_windshield", "rear_windshield", "back_windshield", "windshield",
-    "front_windscreen", "rear_windscreen", "windscreen",
-}
+
+def normalize_trunks(snapshot):
+    changed = consolidate_trunks(snapshot)
+    if len(snapshot["local"]["findings"]) != len(snapshot["layers"]):
+        retain_findings(snapshot["local"], snapshot["layers"])
+        snapshot["missing"] = [m for m in snapshot["missing"] if m["finding_id"] in snapshot["layers"]]
+    return changed
+
+
 GLASS_PARTS = {
     "front_windshield", "rear_windshield", "windshield", "windscreen",
     "front_side_window", "rear_side_window", "side_window", "quarter_window",
@@ -223,6 +242,18 @@ UNPAINTED_PARTS = WHEEL_PARTS | WINDSHIELD_PARTS | {
     "wheel_rim", "headlight", "headlamp", "head_light", "head_lamp",
     "front_windshield_glass", "rear_windshield_glass", "back_windshield_glass",
 }
+
+
+# Reject the link only. Other panels can share the same dent evidence.
+DENT_EXCLUSIONS = WINDSHIELD_PARTS | {
+    "headlight", "headlamp", "head_light", "head_lamp",
+    "front_windshield_glass", "rear_windshield_glass", "back_windshield_glass",
+}
+
+
+def incompatible_dent(finding):
+    name = finding["assignment"]["name"]
+    return finding["damage_type"] == "dent" and bool(name) and part_family(name)[0] in DENT_EXCLUSIONS
 
 
 def paint_damage_on_unpainted_part(finding):
@@ -258,7 +289,7 @@ def filter_incompatible_parts(snapshot, parts=None, *, obsolete_links=()):
     """Remove off-car damage and incompatible part links, retaining the raw evidence."""
     local, layers = snapshot["local"], snapshot["layers"]
     if not any(f["damage_type"] in DAMAGE_PARTS or f["damage_type"] in {"dislocation", "paint damage"}
-               or not layers[f["id"]].get("intersection") for f in local["findings"]):
+               or incompatible_dent(f) or not layers[f["id"]].get("intersection") for f in local["findings"]):
         return
     parts = local["parts"] if parts is None else parts
     outlines = {p["id"]: [p["mask"]] for p in parts if p.get("mask")}
@@ -297,6 +328,9 @@ def filter_incompatible_parts(snapshot, parts=None, *, obsolete_links=()):
         if (damage_type == "dislocation" and family in WINDSHIELD_PARTS
                 and finding.get("ownership_state") != "direct"):
             removed[fid] = "Windshield dislocation requires direct evidence on the windshield"
+            continue
+        if incompatible_dent(finding):
+            removed[fid] = "Dent on a headlight or windshield is a false positive"
             continue
         allowed = DAMAGE_PARTS.get(damage_type)
         paint_damage = damage_type == "paint damage"

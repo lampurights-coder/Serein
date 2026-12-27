@@ -86,4 +86,18 @@ def seam_owners(mask, parts):
         kept.append((part, outline))
         overlap = mask & outline
         owners.append((part, overlap, float(overlap.sum() / len(x))))
+    # A nested front/rear prediction on identical pixels is not a neighbor.
+    owners = [
+        row for row in owners
+        if not any(
+            {row[0].get("name"), other.get("name")} == {"front_fender", "rear_quarter_panel"}
+            and 0 < row[2] < share and not np.any(row[1] & ~hit)
+            for other, hit, share in owners
+        )
+    ]
+    # With two clear intersections, extra parts must follow the seam rather
+    # than just touch one tip. Preserve the gap search for sparse masks.
+    if sum(share >= 0.15 for _, _, share in owners) >= 2:
+        proximity = {p["id"]: near for near, p, _ in candidates}
+        owners = [row for row in owners if row[2] >= 0.15 or proximity[row[0]["id"]] >= 0.50]
     return owners

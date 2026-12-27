@@ -13,6 +13,74 @@ from serein.matching.evidence import pack, unpack
 from serein.matching.parts import part_family
 
 
+def consolidate_trunks(snapshot):
+    """Fold nested trunk fragments into the full lid without changing raw evidence."""
+    local, layers = snapshot["local"], snapshot["layers"]
+    masks = snapshot.get("part_masks", {})
+    lids = [p for p in local["parts"] if p["name"] == "trunk_lid" and p["id"] in masks]
+    if len(lids) < 2:
+        return set()
+    lid = max(lids, key=lambda p: masks[p["id"]]["area"])
+    pid = lid["id"]
+    outline = unpack(masks[pid])
+    fragments = {
+        p["id"] for p in lids if p is not lid
+        and np.count_nonzero(outline & unpack(masks[p["id"]])) >= 0.95 * masks[p["id"]]["area"]
+    }
+    if not fragments:
+        return set()
+    lid["evidence_ids"] = sorted({eid for p in lids if p is lid or p["id"] in fragments
+                                  for eid in p["evidence_ids"]})
+    local["parts"] = [p for p in local["parts"] if p["id"] not in fragments]
+    for key in fragments:
+        masks.pop(key)
+        snapshot.get("contested_parts", {}).pop(key, None)
+    for joint in local.get("joints", []):
+        for field in ("part_ids", "displaced_ids"):
+            joint[field] = [pid if key in fragments else key for key in joint[field]]
+    existing = {f["defect_id"]: f["id"] for f in local["findings"] if f["assignment"]["part_id"] == pid}
+    redirects = dict.fromkeys(fragments, pid)
+    changed = set()
+    for finding in local["findings"]:
+        owner = finding["assignment"]["part_id"]
+        fid, defect = finding["id"], finding["defect_id"]
+        paint = (owner is None and finding["damage_type"] == "paint damage"
+                 and finding.get("reason") == COMPETING_MASKS)
+        if owner not in fragments and not paint:
+            continue
+        layer = layers[fid]
+        mark = unpack(layer["damage"])
+        hit = mark & outline
+        share = float(hit.sum() / max(1, mark.sum()))
+        if paint:
+            # A plate can sit inside the lid. Require near-total coverage and
+            # independent paint pixels outside the plate. Never override a competing panel.
+            if share < 0.95:
+                continue
+            others = {p["name"] for p in local["parts"] if p["id"] != pid and p["id"] in masks
+                      and unpack(masks[p["id"]])[mark].mean() >= 0.15}
+            if others - {"license_plate"}:
+                continue
+            if any(unpack(masks[p["id"]])[mark].mean() > 0.85 for p in local["parts"]
+                   if p["name"] == "license_plate" and p["id"] in masks):
+                continue
+        if defect in existing:
+            redirects[fid] = existing[defect]
+            del layers[fid]
+            continue
+        existing[defect] = fid
+        layer.update(part=masks[pid], intersection=pack(hit) if hit.any() else None)
+        finding["assignment"].update(part_id=pid, name="trunk_lid", side=lid["side"],
+                                     share=share, source="local", confidence="medium")
+        if paint:
+            finding.update(reason="Paint contained by the full trunk lid", ownership_state="direct")
+        changed.add(fid)
+    for item in snapshot["disposition"]:
+        item["links"] = list(dict.fromkeys(redirects.get(k, k) for k in item["links"]))
+    local["unassigned"] = [fid for fid in local["unassigned"] if fid not in changed]
+    return changed
+
+
 def repair_saved_trunk(snapshot):
     local, layers = snapshot["local"], snapshot["layers"]
     dents = [

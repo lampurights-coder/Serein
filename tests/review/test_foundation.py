@@ -118,3 +118,38 @@ def test_paint_damage_requires_a_painted_part_in_fresh_and_saved_reports(monkeyp
         assert {f["id"] for f in rows} == report["layers"].keys()
         assert len(report["evidence"]) == len(saved["evidence"])
         assert sum(row["state"] == "suppressed" for row in report["disposition"]) >= 4
+
+
+def test_dent_exclusions_preserve_shared_panel_and_raw_evidence(monkeypatch):
+    import json
+    from serein.matching import snapshot as matching
+
+    parts = [
+        ("SAM", label, .97, rectangle(x, 8, 16, 36))
+        for x, label in [(2, "front windshield"), (20, "rear windshield"),
+                         (38, "left headlight"), (54, "front fender"), (72, "right headlight")]
+    ]
+    detections = [
+        (dict(damage=label, score=.99, box_xywh=[0, 0, w, 6]), rectangle(x, y, w, 6))
+        for label, x, y, w in [("dent", 6, 12, 6), ("dent", 24, 12, 6),
+                               ("dent", 46, 12, 16), ("dent", 76, 12, 6),
+                               ("broken glass", 6, 28, 6), ("broken headlight", 76, 28, 6)]
+    ]
+    capture = ({"parts_sam": parts}, parts, {"swin": detections})
+    image = Image.new("RGB", SHAPE[::-1])
+    with monkeypatch.context() as legacy:
+        legacy.setattr(matching, "filter_incompatible_parts", lambda *args, **kwargs: None)
+        saved, _ = build(image, capture, jpeg(), 0)
+    assert sum(matching.incompatible_dent(f) for f in saved["local"]["findings"]) == 4
+    fresh, _ = build(image, capture, jpeg(), 0)
+    reopened, _ = matching.read_snapshot(json.dumps(saved))
+    for report in (fresh, reopened):
+        rows = report["local"]["findings"]
+        assert sorted((f["damage_type"], f["assignment"]["name"]) for f in rows) == [
+            ("broken glass", "front_windshield"), ("broken headlight", "headlight"),
+            ("dent", "front_fender")]
+        assert report["evidence"] == saved["evidence"]
+        assert report["layers"].keys() == {f["id"] for f in rows}
+        assert all(set(r["links"]) <= report["layers"].keys() for r in report["disposition"] if r["evidence_id"].startswith("swin-"))
+    for name in ("wheel", "tail_light", "front_side_window", "fog_lamp", None):
+        assert not matching.incompatible_dent(dict(damage_type="dent", assignment=dict(name=name)))

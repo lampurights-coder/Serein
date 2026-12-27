@@ -4,9 +4,9 @@ import numpy as np
 from scipy import ndimage
 from scipy.optimize import linear_sum_assignment
 
-from serein.matching.assignment import assign
+from serein.matching.assignment import BUMPERS, DENT_CENTER_OWNER, DOOR_FAMILIES, assign
 from serein.matching.evidence import pack, unpack
-from serein.matching.parts import part_family
+from serein.matching.parts import compatible_side, part_family
 
 from .policy import labels as taxonomy, rules
 
@@ -86,14 +86,47 @@ def part_confidence(part, share, state, owners):
     return "high"
 
 
+def dent_panels(panels):
+    """Remove duplicate outlines before counting exclusive pixels on each side of a seam."""
+    supported = [(p, m) for p, m in panels if p.get("label_corroborated")]
+    excluded = set()
+    for part, mask in panels:
+        if part.get("label_corroborated"):
+            continue
+        name = part["name"]
+        if name in DOOR_FAMILIES:
+            for other, outline in supported:
+                if {name, other["name"]} != DOOR_FAMILIES:
+                    continue
+                if not compatible_side(part["side"], other["side"]):
+                    continue
+                if np.count_nonzero(mask & outline) >= rules.duplicate_door_iou * np.count_nonzero(mask | outline):
+                    excluded.add(part["id"])
+        elif name in BUMPERS:
+            # A broad bumper prediction can swallow a whole adjacent body panel.
+            # Require independent agreement on both smaller outlines.
+            neighbor = "rear_quarter_panel" if name == "rear_bumper" else "front_fender"
+            covered = {
+                other["name"] for other, outline in supported
+                if other["name"] in {name, neighbor}
+                and np.count_nonzero(mask & outline) >= 0.90 * np.count_nonzero(outline)
+            }
+            if covered == {name, neighbor}:
+                excluded.add(part["id"])
+    return [(part, mask) for part, mask in panels if part["id"] not in excluded]
+
+
 def build_findings(evidence, parts, *, threshold=rules.minimum_part_share, duplicate_parts=()):
     components = []
     suppressed = []
     part_masks = [(p, unpack(p["mask"])) for p in parts]
     physical_panels = [(p, m) for p, m in part_masks if p["id"] not in duplicate_parts]
+    dent_masks = dent_panels(physical_panels)
     # A missing-part mask can cover empty space beside a visible quarter panel.
     # Preserve its original ownership checks until the absent component is identified.
     def masks_for(label):
+        if label.casefold() == "dent":
+            return dent_masks
         return part_masks if label.casefold() == "missing part" else physical_panels
 
     # Compare connected components before panel ownership. Being inside
@@ -176,7 +209,9 @@ def build_findings(evidence, parts, *, threshold=rules.minimum_part_share, dupli
                 "name": part["name"] if part else None,
                 "side": part["side"] if part else "unknown",
                 "source": "local" if part else "unassigned",
-                "confidence": part_confidence(part, share, state, owners),
+                "confidence": (
+                    "medium" if reason == DENT_CENTER_OWNER else part_confidence(part, share, state, owners)
+                ),
                 "share": share,
             }
             inferred_dislocation = state in {"seam_supported", "seam_unresolved"}

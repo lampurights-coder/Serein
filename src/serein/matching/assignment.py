@@ -5,6 +5,11 @@ from .policy import rules
 from serein.matching.edges import seam_owners, supported_edge
 from serein.matching.parts import compatible_side
 
+WHEEL_PARTS = {"wheel", "front_wheel", "rear_wheel", "tire", "tyre", "front_tire", "rear_tire", "front_tyre", "rear_tyre", "rim"}
+WINDSHIELD_PARTS = {
+    "front_windshield", "rear_windshield", "back_windshield", "windshield",
+    "front_windscreen", "rear_windscreen", "windscreen",
+}
 BUMPERS = {"front_bumper", "rear_bumper"}
 BUMPER_OWNER = "Overlapping masks identify the same bumper"
 DOOR_FAMILIES = {"front_door", "rear_door"}
@@ -17,6 +22,7 @@ TRUNK_LABEL_EVIDENCE = "Nearby rear bumper and tail light identify the trunk lid
 REAR_CONTEXT = {"rear_bumper", "tail_light"}
 FRONT_CONTEXT = {"front_bumper", "headlight"}
 COMPETING_MASKS = "Competing part masks overlap this damage"
+DENT_CENTER_OWNER = "Nearest part center among overlapping masks"
 
 
 def duplicate_panel_owner(overlaps, part_masks):
@@ -72,6 +78,16 @@ def rear_trunk_owner(overlaps, parts, outlines):
     if REAR_CONTEXT <= nearby and not FRONT_CONTEXT.intersection(nearby):
         return trunk
     return None
+
+
+def nearest_dent_owner(mask, overlaps, outlines):
+    dent_y, dent_x = ndimage.center_of_mass(mask)
+    distances = []
+    for part, _, _ in overlaps:
+        part_y, part_x = ndimage.center_of_mass(outlines[part["id"]])
+        distances.append((dent_y - part_y) ** 2 + (dent_x - part_x) ** 2)
+    closest = np.flatnonzero(np.isclose(distances, min(distances), rtol=1e-9, atol=1e-9))
+    return overlaps[int(closest[0])] if len(closest) == 1 else None
 
 
 def direct_portions(mask, parts, threshold=rules.minimum_part_share, *, damage_type=None):
@@ -137,10 +153,23 @@ def direct_portions(mask, parts, threshold=rules.minimum_part_share, *, damage_t
             trunk = rear_trunk_owner(overlaps, parts, outlines)
             if trunk:
                 return [trunk], TRUNK_LABEL_EVIDENCE
+            # These labels describe conflicting front and rear identities for the
+            # same surface. Keep the existing corroboration requirement.
+            if not (FENDER_FAMILIES <= names or {"hood", "trunk_lid"} <= names):
+                closest = nearest_dent_owner(mask, overlaps, outlines)
+                if closest is not None:
+                    return [closest], DENT_CENTER_OWNER
     # A narrow shared border need not erase the exclusive evidence on both
     # panels. Preserve true intersections, including the shared pixels.
     shared = np.count_nonzero(counts > 1) / area
-    if not direct or shared > 0.12 or (shared and len(direct) != len(overlaps)):
+    # Two panels can share a strip along a dent while each still owns
+    # more of its intersection exclusively than it shares with the other.
+    crossing_dent = (
+        damage_type == "dent" and len(direct) == len(overlaps) == 2
+        and direct[0][0].get("name") != direct[1][0].get("name")
+        and all(share > 2 * shared for _, _, share in direct)
+    )
+    if not direct or (shared > 0.12 and not crossing_dent) or (shared and len(direct) != len(overlaps)):
         return [], COMPETING_MASKS
     # Two conflicting labels on almost the same outline are not a seam.
     if len(direct) > 1 and any(
@@ -154,7 +183,8 @@ def direct_portions(mask, parts, threshold=rules.minimum_part_share, *, damage_t
 
 
 def scratch_owners(mask, parts, verified_background):
-    matches, reason = direct_portions(mask, parts, threshold=0.70)
+    # Measure against the whole connected scratch before looking for neighbors.
+    matches, reason = direct_portions(mask, parts, threshold=0.80)
     if matches:
         return [(part, overlap, share, "direct", reason) for part, overlap, share in matches]
     if reason in {"empty component", COMPETING_MASKS}:
@@ -167,7 +197,7 @@ def scratch_owners(mask, parts, verified_background):
             (part, overlap, share, "seam_supported", "Linked by proximity to the dislocation")
             for part, overlap, share in neighbors
         ]
-    return [(None, mask, None, "seam_unresolved", "Below 70% overlap. No nearby part detected")]
+    return [(None, mask, None, "seam_unresolved", "Below 80% overlap. No nearby part detected")]
 
 
 def assign(mask, parts, threshold=rules.minimum_part_share, *, verified_background=None, damage_type=None):

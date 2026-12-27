@@ -1,6 +1,6 @@
 import numpy as np
 from serein.matching.evidence import observations,pack
-from serein.matching.assignment import assign
+from serein.matching.assignment import DENT_CENTER_OWNER, assign
 from serein.matching.findings import build_findings
 from serein.review.projections import apply
 from serein.matching.snapshot import repair_saved_doors
@@ -134,18 +134,18 @@ def test_trunk_dent_wins_a_hood_conflict_with_rear_context():
     assert assign(dent, panels + [front], damage_type="dent")[0][0] is None
 
 
-def test_scratch_cutoff_keeps_one_panel_at_seventy_percent():
+def test_scratch_cutoff_keeps_one_panel_at_eighty_percent():
     mark = np.zeros((768, 1024), dtype=bool)
     mark[302:322, 300:320] = True
     bumper = np.zeros_like(mark)
-    bumper[308:363, 270:389] = True
+    bumper[306:363, 270:389] = True
     fender = np.zeros_like(mark)
     fender[259:299, 270:389] = True
     parts = [(dict(id="P1", name="rear_bumper"), bumper),
              (dict(id="P2", name="rear_quarter_panel"), fender)]
     (part, _, share, state, _), = assign(mark, parts, damage_type="scratch")
-    assert part["id"] == "P1" and share == .70 and state == "direct"
-    bumper[308] = False
+    assert part["id"] == "P1" and share == .80 and state == "direct"
+    bumper[306] = False
     owners = assign(mark, parts, damage_type="scratch")
     assert {part["id"] for part, *_ in owners} == {"P1", "P2"}
     assert all(state == "seam_supported" for _, _, _, state, _ in owners)
@@ -201,3 +201,44 @@ def test_replay_quarter_panel_conflict_uses_saved_masks():
     assert changed == {"F1"} and not replay["local"]["unassigned"]
     assert replay["local"]["findings"][0]["assignment"]["name"] == "rear_quarter_panel"
     assert replay["layers"]["F1"]["intersection"]["area"] == 100
+
+
+
+def test_dent_center_breaks_overlap_tie_without_changing_other_damage():
+    damage = np.zeros((80, 100), dtype=bool)
+    damage[31:37, 68:74] = True
+    bumper = np.zeros_like(damage)
+    bumper[25:60, 5:85] = True
+    fender = np.zeros_like(damage)
+    fender[10:47, 63:97] = True
+    wheel = np.zeros_like(damage)
+    wheel[38:42, 68:74] = True
+    panels = [
+        ({"id": "bumper", "name": "front_bumper", "side": "unknown"}, bumper),
+        ({"id": "fender", "name": "front_fender", "side": "unknown"}, fender),
+        ({"id": "wheel", "name": "front_wheel", "side": "unknown"}, wheel),
+    ]
+
+    (part, intersection, share, state, reason), = assign(damage, panels, damage_type="dent")
+    assert part["id"] == "fender"
+    assert np.array_equal(intersection, damage)
+    assert (share, state, reason) == (1.0, "direct", DENT_CENTER_OWNER)
+    for damage_type in ("scratch", "paint damage"):
+        (part, *_), = assign(damage, panels, damage_type=damage_type)
+        assert part is None
+
+
+def test_scratch_eighty_percent_precedes_neighbor_search():
+    mark = np.ones((10, 100), bool)
+    x = np.indices(mark.shape)[1]
+    door = (dict(id="A", name="rear_door"), x < 80)
+    panel = (dict(id="B", name="rear_quarter_panel"), x >= 80)
+    trim = (dict(id="C", name="rocker_panel"), x >= 99)
+    (owner, _, share, state, _), = assign(mark, [door, panel, trim], damage_type="scratch")
+    assert (owner["id"], share, state) == ("A", .80, "direct")
+    links = assign(mark, [(door[0], x < 79), (panel[0], x >= 79), trim], damage_type="scratch")
+    assert {(p["id"], share, state) for p, _, share, state, _ in links} == {
+        ("A", .79, "seam_supported"), ("B", .21, "seam_supported")}
+    for other in (trim, (panel[0], x < 25), (dict(id="W", name="rear_wheel"), x >= 80)):
+        (part, _, share, state, _), = assign(mark, [door, other], damage_type="scratch")
+        assert (part["id"], share, state) == ("A", .80, "direct")

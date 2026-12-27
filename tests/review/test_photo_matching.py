@@ -113,6 +113,10 @@ def test_004197_dents_on_left_quarter_panel(entry):
     for old in saved["local"]["findings"]:
         fid = old["id"]
         row = findings[fid]
+        if entry == "new_inspection" and old["evidence_ids"] == ["swin-6"] and old["damage_type"] == "scratch":
+            assert row["damage_type"] == "dislocation"
+            assert row["assignment"] == dict(old["assignment"], confidence="medium")
+            continue
         if old["assignment"]["part_id"]:
             assert row["assignment"] == old["assignment"]
             continue
@@ -233,3 +237,92 @@ def test_030551_front_bumper_owns_dents_and_paint_damage(entry):
         assert rows[0]["assignment"]["share"] > .97
     assert not {f["assignment"]["name"] for f in findings} & {"rear_bumper", "trunk_lid"}
     assert {f["damage_type"] for f in findings if not f["assignment"]["part_id"]} == {"missing part"}
+
+
+
+@pytest.mark.parametrize("entry", ["new_inspection", "reopened_inspection"])
+def test_012975_dent_crosses_door_and_quarter_panel(entry):
+    case = json.loads(PHOTO_CASE.with_name("012975.json").read_text())
+    snapshot = rebuild_inspection(case)
+    if entry == "reopened_inspection":
+        snapshot, _ = read_snapshot(json.dumps(snapshot))
+    rows = snapshot["local"]["findings"]
+    seam = [f for f in rows if "swin-1" in f["evidence_ids"]]
+    assert len(seam) == 2
+    assert {f["assignment"]["name"] for f in seam} == {"rear_door", "rear_quarter_panel"}
+    assert seam[0]["defect_id"] == seam[1]["defect_id"]
+    for row in rows:
+        layer = snapshot["layers"][row["id"]]
+        assert np.array_equal(unpack(layer["intersection"]), unpack(layer["part"]) & unpack(layer["damage"]))
+        if row not in seam:
+            assert row["assignment"]["name"] == "rear_quarter_panel"
+    assert len(rows) == 6
+    assert any(
+        item.get("pixel_count") == 56 and item["state"] == "suppressed"
+        for item in snapshot["disposition"]
+    )
+
+
+@pytest.mark.parametrize("entry", ["new_inspection", "reopened_inspection"])
+def test_038947_panel_gap_lamp_boundary_and_crossing_dent(entry):
+    case = json.loads(PHOTO_CASE.with_name("038947.json").read_text())
+    if entry == "new_inspection":
+        snapshot = rebuild_inspection(case)
+    else:
+        snapshot, _ = read_snapshot(json.dumps(case["saved"]))
+    findings, layers = snapshot["local"]["findings"], snapshot["layers"]
+    assert not snapshot["local"]["unassigned"]
+    assert all(f["assignment"]["part_id"] for f in findings)
+    expected = {
+        "swin-7": ("dislocation", {"rear_bumper", "rear_quarter_panel"}),
+        # The saved v22 report retains the old lamp override. Fresh matching
+        # keeps this 93.1% lamp scratch on the lamp alone.
+        "swin-8": (("scratch", {"tail_light"}) if entry == "new_inspection"
+                   else ("dislocation", {"rear_bumper", "tail_light"})),
+        "damage_sam-3": ("dent", {"rear_bumper", "rear_quarter_panel"}),
+        "damage_sam-5": ("scratch", {"rear_bumper"}),
+    }
+    for eid, (label, names) in expected.items():
+        rows = [f for f in findings if eid in f["evidence_ids"]]
+        assert len(rows) == len(names)
+        assert {f["assignment"]["name"] for f in rows} == names
+        for f in rows:
+            if f["assignment"]["name"] in {"tail_light", "rear_quarter_panel"}:
+                assert f["assignment"]["side"] == "left"
+        assert {f["damage_type"] for f in rows} == {label}
+        assert len({f["defect_id"] for f in rows}) == 1
+        for row in rows:
+            layer = layers[row["id"]]
+            assert np.array_equal(unpack(layer["intersection"]), unpack(layer["damage"]) & unpack(layer["part"]))
+
+
+def test_025197_dislocation_follows_hood_but_separate_scratch_stays_on_lamp():
+    from serein.matching.findings import build_findings
+
+    case = json.loads(PHOTO_CASE.with_name("025197.json").read_text())
+    findings, layers, _ = build_findings(case["evidence"], case["parts"])
+    seam = [f for f in findings if f["damage_type"] == "dislocation"]
+    assert len(seam) == 3 and len({f["defect_id"] for f in seam}) == 1
+    assert {f["assignment"]["name"] for f in seam} == {"front_fender", "headlight", "hood"}
+    hood = next(f for f in seam if f["assignment"]["name"] == "hood")
+    layer = layers[hood["id"]]
+    assert np.array_equal(unpack(layer["intersection"]), unpack(layer["damage"]) & unpack(layer["part"]))
+    assert [f["assignment"]["name"] for f in findings if f["damage_type"] == "scratch"] == ["headlight"]
+
+
+@pytest.mark.parametrize("entry", ["new_inspection", "reopened_inspection"])
+def test_021803_one_trunk_and_paint_beside_plate(entry):
+    case = json.loads(PHOTO_CASE.with_name("021803.json").read_text())
+    snapshot = (rebuild_inspection(case) if entry == "new_inspection"
+                else read_snapshot(json.dumps(case["saved"]))[0])
+    local = snapshot["local"]
+    assert [p["id"] for p in local["parts"] if p["name"] == "trunk_lid"] == ["P13"]
+    paint, = [f for f in local["findings"] if "swin-12" in f["evidence_ids"]]
+    assert paint["damage_type"] == "paint damage"
+    assert paint["assignment"]["part_id"] == "P13"
+    assert paint["assignment"]["share"] == 1
+    assert not local["unassigned"]
+    assert len([f for f in local["findings"] if "swin-13" in f["evidence_ids"]
+                and f["assignment"]["name"] == "trunk_lid"]) == 1
+    ids = set(snapshot["part_masks"]) | set(snapshot["layers"])
+    assert all(set(row["links"]) <= ids for row in snapshot["disposition"])
