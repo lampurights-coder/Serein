@@ -13,6 +13,7 @@ from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import RedirectResponse
 
 from serein import telemetry
+from serein.matching.selection import SPECIAL_CONF
 from serein.api import legacy
 from serein.api.routes import inspect_photo
 from serein.inference import gpu, worker
@@ -37,7 +38,8 @@ async def config(request: Request):
     result = await legacy.health(request)
     return {
         "upload": {"formats": ["image/jpeg", "image/png", "image/webp"], "max_mib": 16, "max_megapixels": 24},
-        "defaults": {"parts_conf": 0.30, "damage_conf": 0.30, "rotation": -1, "adaptive": "balanced"},
+        "defaults": {"parts_conf": 0.30, "damage_conf": 0.30,
+                     "dislocation_conf": SPECIAL_CONF, "missing_part_conf": SPECIAL_CONF, "rotation": -1, "adaptive": "balanced"},
         "models": {
             "vehicle_classifier": result["vehicle_filter"],
             "rotation": result["orientation"],

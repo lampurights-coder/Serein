@@ -29,8 +29,48 @@ def consolidate_trunks(snapshot):
     }
     if not fragments:
         return set()
-    lid["evidence_ids"] = sorted({eid for p in lids if p is lid or p["id"] in fragments
-                                  for eid in p["evidence_ids"]})
+    return fold_fragments(snapshot, lid, fragments, repair_paint=True)
+
+
+def consolidate_fragments(snapshot):
+    """Coalesce repeated masks, never different parts just because their names match."""
+    local = snapshot["local"]
+    masks = snapshot.get("part_masks", {})
+    changed = set()
+    parts = sorted((p for p in local["parts"] if p["id"] in masks),
+                   key=lambda p: -masks[p["id"]]["area"])
+    for i, main in enumerate(parts):
+        pid = main["id"]
+        if pid not in masks or main["name"] == "trunk_lid":
+            continue
+        fragments = set()
+        for other in parts[i+1:]:
+            oid = other["id"]
+            if oid not in masks or main["name"] != other["name"] or main["side"] != other["side"]:
+                continue
+            shared = set(main["evidence_ids"]).intersection(other["evidence_ids"])
+            required = 0.60 if shared else 0.90
+            outline = unpack(masks[pid])
+            if np.count_nonzero(outline & unpack(masks[oid])) < required * masks[oid]["area"]:
+                continue
+            # Preserve any independent defect which the larger outline cannot explain.
+            if any(f["assignment"]["part_id"] == oid and f["ownership_state"] != "edge_supported"
+                   and not np.any(unpack(snapshot["layers"][f["id"]]["damage"]) & outline)
+                   for f in local["findings"]):
+                continue
+            fragments.add(oid)
+        if fragments:
+            changed.update(fold_fragments(snapshot, main, fragments))
+    return changed
+
+
+def fold_fragments(snapshot, main, fragments, *, repair_paint=False):
+    local, layers = snapshot["local"], snapshot["layers"]
+    masks = snapshot["part_masks"]
+    pid = main["id"]
+    outline = unpack(masks[pid])
+    main["evidence_ids"] = sorted({eid for p in local["parts"] if p is main or p["id"] in fragments
+                                   for eid in p["evidence_ids"]})
     local["parts"] = [p for p in local["parts"] if p["id"] not in fragments]
     for key in fragments:
         masks.pop(key)
@@ -44,7 +84,7 @@ def consolidate_trunks(snapshot):
     for finding in local["findings"]:
         owner = finding["assignment"]["part_id"]
         fid, defect = finding["id"], finding["defect_id"]
-        paint = (owner is None and finding["damage_type"] == "paint damage"
+        paint = (repair_paint and owner is None and finding["damage_type"] == "paint damage"
                  and finding.get("reason") == COMPETING_MASKS)
         if owner not in fragments and not paint:
             continue
@@ -70,7 +110,7 @@ def consolidate_trunks(snapshot):
             continue
         existing[defect] = fid
         layer.update(part=masks[pid], intersection=pack(hit) if hit.any() else None)
-        finding["assignment"].update(part_id=pid, name="trunk_lid", side=lid["side"],
+        finding["assignment"].update(part_id=pid, name=main["name"], side=main["side"],
                                      share=share, source="local", confidence="medium")
         if paint:
             finding.update(reason="Paint contained by the full trunk lid", ownership_state="direct")

@@ -116,7 +116,7 @@ def dent_panels(panels):
     return [(part, mask) for part, mask in panels if part["id"] not in excluded]
 
 
-def build_findings(evidence, parts, *, threshold=rules.minimum_part_share, duplicate_parts=()):
+def build_findings(evidence, parts, *, threshold=rules.minimum_part_share, duplicate_parts=(), damage_threshold=None):
     components = []
     suppressed = []
     part_masks = [(p, unpack(p["mask"])) for p in parts]
@@ -201,6 +201,14 @@ def build_findings(evidence, parts, *, threshold=rules.minimum_part_share, dupli
         )
         frame = (mask.shape[1], mask.shape[0])
         owners = assign(mask, masks_for(row["label"]), threshold, damage_type=row["label"])
+        if (damage_threshold is not None and row["label"] == "scratch"
+                and all(m["score"] < damage_threshold for m in members)
+                and owners[0][3] != "seam_supported"):
+            for member in originals:
+                disposition.append(dict(evidence_id=member["evidence_id"],
+                    component_index=member["component_index"], links=[], state="suppressed",
+                    reason="Below scratch confidence without a supported seam", pixel_count=int(member["mask"].sum())))
+            continue
         for part, portion, share, state, reason in owners:
             fid = f"F{len(findings)+1}"
             ids.append(fid)

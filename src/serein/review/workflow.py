@@ -19,7 +19,7 @@ from serein.review.projections import apply
 from serein.review.provider import Outcome, REASONING_EFFORT
 from serein.review.questions import questions
 from serein.storage.repository import now
-from serein.matching.snapshot import read_snapshot
+from serein.matching.snapshot import read_report
 
 LOG = logging.getLogger(__name__)
 
@@ -56,7 +56,7 @@ class Workflow:
                 self.skip(row["id"], "preview_required")
 
     def prepare(self, record, target_map=None):
-        snapshot, _ = read_snapshot(record.snapshot_json)
+        snapshot, _ = read_report(record.snapshot_json)
         if target_map is None:
             target_map = questions(
                 snapshot["local"],
@@ -143,7 +143,7 @@ class Workflow:
             )
 
     def run(self, record, aid, questions, preview_id):
-        snapshot, _ = read_snapshot(record.snapshot_json)
+        snapshot, _ = read_report(record.snapshot_json)
         if not self.provider.ready():
             self.skip(aid, "provider_unavailable")
             return

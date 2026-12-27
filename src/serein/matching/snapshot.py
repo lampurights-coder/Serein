@@ -1,6 +1,6 @@
 from .policy import rules
 from .saved_doors import repair_saved_doors, repair_saved_panels
-from .saved_trunk import consolidate_trunks, repair_saved_trunk
+from .saved_trunk import consolidate_fragments, consolidate_trunks, repair_saved_trunk
 from dataclasses import asdict
 import io
 import json
@@ -21,13 +21,13 @@ from serein.matching.geometry import Transform
 from serein.matching.front_panels import FRONT_PANEL_REASON, duplicate_front_panels, repair_saved_front_panels
 from serein.matching.headlight_seams import WEAK_HEADLIGHT_LINK, weak_headlight_links
 from serein.matching.joints import proposals
-from serein.matching.missing import assessments
+from serein.matching.missing import assessments, refine_bumper_gap, visible_hood_conflicts
 
-from serein.matching.parts import fuse_links, part_family
+from serein.matching.parts import fuse_links, part_family, is_front_windshield, agreement_family
 from serein.matching.rear_quarter import REAR_QUARTER_REASON, duplicate_fenders, repair_saved_quarter_panel
 
 
-def build(image, capture, original, angle, family=None):
+def build(image, capture, original, angle, family=None, damage_threshold=None):
     """Build immutable review evidence from the outputs of one local pass."""
     raw_parts, fused, damage = capture
     evidence = []
@@ -50,7 +50,8 @@ def build(image, capture, original, angle, family=None):
         )
     parts = fuse_links(fused, evidence, image.size, family)
     duplicate_ids = duplicate_fenders(parts) | duplicate_front_panels(parts)
-    findings, layers, disposition = build_findings(evidence, parts, duplicate_parts=duplicate_ids)
+    findings, layers, disposition = build_findings(evidence, parts, duplicate_parts=duplicate_ids, damage_threshold=damage_threshold)
+    refine_bumper_gap(image, parts, findings, layers, disposition)
     for row in evidence:
         if row["source_role"].startswith("parts_"):
             links = [p["id"] for p in parts if row["id"] in p["evidence_ids"]]
@@ -96,8 +97,9 @@ def build(image, capture, original, angle, family=None):
         matching_version=rules.version,
     )
     suppress_dots(snapshot)
+    resolve_lamps(snapshot)
     filter_incompatible_parts(snapshot, parts)
-    normalize_trunks(snapshot)
+    normalize_parts(snapshot)
     return snapshot, upright.getvalue()
 
 
@@ -213,13 +215,15 @@ def read_snapshot(snapshot_json):
         repaired, front_links = repair_saved_front_panels(snapshot)
         changed.update(repaired)
         obsolete_links.update(dict.fromkeys(front_links, FRONT_PANEL_REASON))
+    changed.update(resolve_lamps(snapshot))
     filter_incompatible_parts(snapshot, obsolete_links=obsolete_links)
-    changed.update(normalize_trunks(snapshot))
+    changed.update(normalize_parts(snapshot))
     return snapshot, changed & snapshot["layers"].keys()
 
 
-def normalize_trunks(snapshot):
+def normalize_parts(snapshot):
     changed = consolidate_trunks(snapshot)
+    changed.update(consolidate_fragments(snapshot))
     if len(snapshot["local"]["findings"]) != len(snapshot["layers"]):
         retain_findings(snapshot["local"], snapshot["layers"])
         snapshot["missing"] = [m for m in snapshot["missing"] if m["finding_id"] in snapshot["layers"]]
@@ -268,6 +272,41 @@ def paint_damage_on_unpainted_part(finding):
 OUTSIDE_VEHICLE = "Damage has zero overlap with the detected vehicle area"
 
 
+def resolve_lamps(snapshot):
+    """Allow only a compatible lamp to win a conflict with a body panel."""
+    local = snapshot["local"]
+    repaired = set()
+    for finding in local["findings"]:
+        allowed = LIGHT_DAMAGE_PARTS.get(finding["damage_type"])
+        assignment = finding["assignment"]
+        if not allowed or assignment["part_id"]:
+            continue
+        layer = snapshot["layers"][finding["id"]]
+        damage = unpack(layer["damage"])
+        best = None
+        for part in local["parts"]:
+            if part_family(part["name"])[0] not in allowed:
+                continue
+            mask = snapshot.get("part_masks", {}).get(part["id"])
+            if not mask:
+                continue
+            overlap = damage & unpack(mask)
+            share = int(overlap.sum()) / layer["damage"]["area"]
+            if share >= rules.minimum_part_share and (best is None or share > best[0]):
+                best = share, part, mask, overlap
+        if best is None:
+            continue
+        share, part, mask, overlap = best
+        assignment.update(part_id=part["id"], name=part["name"], side=part["side"],
+                          source="local", confidence="medium", share=share)
+        finding.update(ownership_state="direct", reason="Strongest compatible lamp overlap")
+        layer.update(part=mask, intersection=pack(overlap))
+        repaired.add(finding["id"])
+    if repaired:
+        local["unassigned"] = [fid for fid in local["unassigned"] if fid not in repaired]
+    return repaired
+
+
 def vehicle_coverage(outlines):
     """Estimate vehicle coverage and fill gaps between detected panels."""
     coverage = None
@@ -285,11 +324,18 @@ def vehicle_coverage(outlines):
     return ndimage.binary_fill_holes(coverage | closed)
 
 
+def unsupported_windshield(finding):
+    # "both" requires matching damage type, owners and agreement_iou in agreement_pairs.
+    return (finding.get("agreement") != "both"
+            and is_front_windshield(finding["assignment"]["name"]))
+
+
 def filter_incompatible_parts(snapshot, parts=None, *, obsolete_links=()):
     """Remove off-car damage and incompatible part links, retaining the raw evidence."""
     local, layers = snapshot["local"], snapshot["layers"]
-    if not any(f["damage_type"] in DAMAGE_PARTS or f["damage_type"] in {"dislocation", "paint damage"}
-               or incompatible_dent(f) or not layers[f["id"]].get("intersection") for f in local["findings"]):
+    if not any(f["damage_type"] in DAMAGE_PARTS or f["damage_type"] in {"dislocation", "paint damage", "missing part"}
+               or (f["damage_type"] == "dent" and f["assignment"]["name"] == "hood")
+               or unsupported_windshield(f) or incompatible_dent(f) or not layers[f["id"]].get("intersection") for f in local["findings"]):
         return
     parts = local["parts"] if parts is None else parts
     outlines = {p["id"]: [p["mask"]] for p in parts if p.get("mask")}
@@ -310,6 +356,11 @@ def filter_incompatible_parts(snapshot, parts=None, *, obsolete_links=()):
         vehicle = vehicle_coverage(outlines)
 
     removed = dict(obsolete_links)
+    hood_conflicts = visible_hood_conflicts(snapshot)
+    for f in local["findings"]:
+        if f["id"] in hood_conflicts:
+            removed[f["id"]] = ("Dent on raised hood" if f["damage_type"] == "dent"
+                                else "Visible hood contradicts missing hood or open engine bay detection")
     removed.update(dict.fromkeys(weak_headlight_links(snapshot, parts), WEAK_HEADLIGHT_LINK))
     for finding in local["findings"]:
         fid, damage_type = finding["id"], finding["damage_type"]
@@ -320,6 +371,9 @@ def filter_incompatible_parts(snapshot, parts=None, *, obsolete_links=()):
                 continue
         name = finding["assignment"]["name"]
         family = part_family(name)[0] if name else None
+        if damage_type == "broken lamp" and family is None:
+            removed[fid] = "No compatible lamp with sufficient mask overlap"
+            continue
         if damage_type == "dislocation" and family in WHEEL_PARTS:
             removed[fid] = "Wheel and tire masks cannot own dislocation findings"
             continue
@@ -331,6 +385,9 @@ def filter_incompatible_parts(snapshot, parts=None, *, obsolete_links=()):
             continue
         if incompatible_dent(finding):
             removed[fid] = "Dent on a headlight or windshield is a false positive"
+            continue
+        if unsupported_windshield(finding):
+            removed[fid] = "Front windshield damage requires SAM and Swin-L agreement"
             continue
         allowed = DAMAGE_PARTS.get(damage_type)
         paint_damage = damage_type == "paint damage"
@@ -360,8 +417,25 @@ def filter_incompatible_parts(snapshot, parts=None, *, obsolete_links=()):
                 if paint_damage else "Damage falls on an incompatible part without support from the required part"
             )
 
+    remove_links(snapshot, removed)
+
+
+def read_report(snapshot_json):
+    """Keep original assignment evidence for replay, filter each reported owner separately."""
+    snapshot, changed = read_snapshot(snapshot_json)
+    removed = {
+        f["id"]: "Light or front windshield damage requires SAM and Swin-L agreement"
+        for f in snapshot["local"]["findings"]
+        if f.get("agreement") != "both" and agreement_family(f["assignment"]["name"])
+    }
+    remove_links(snapshot, removed)
+    return snapshot, changed - removed.keys()
+
+
+def remove_links(snapshot, removed):
     if not removed:
         return
+    local, layers = snapshot["local"], snapshot["layers"]
     for fid in removed:
         del layers[fid]
     retain_findings(local, layers)

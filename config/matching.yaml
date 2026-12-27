@@ -1,5 +1,5 @@
 # These fractions apply to the comparison pipeline. Changing them requires a new method version.
-version: 26
+version: 33
 minimum_part_share: 0.15
 agreement_iou: 0.30
 duplicate_door_share: 0.90

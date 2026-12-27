@@ -135,7 +135,9 @@ def test_dent_exclusions_preserve_shared_panel_and_raw_evidence(monkeypatch):
                                ("dent", 46, 12, 16), ("dent", 76, 12, 6),
                                ("broken glass", 6, 28, 6), ("broken headlight", 76, 28, 6)]
     ]
-    capture = ({"parts_sam": parts}, parts, {"swin": detections})
+    # Keep the glass positive valid under the two-model windshield rule.
+    glass = next(item for item in detections if item[0]["damage"] == "broken glass")
+    capture = ({"parts_sam": parts}, parts, {"swin": detections, "damage_sam": [glass]})
     image = Image.new("RGB", SHAPE[::-1])
     with monkeypatch.context() as legacy:
         legacy.setattr(matching, "filter_incompatible_parts", lambda *args, **kwargs: None)
@@ -153,3 +155,115 @@ def test_dent_exclusions_preserve_shared_panel_and_raw_evidence(monkeypatch):
         assert all(set(r["links"]) <= report["layers"].keys() for r in report["disposition"] if r["evidence_id"].startswith("swin-"))
     for name in ("wheel", "tail_light", "front_side_window", "fog_lamp", None):
         assert not matching.incompatible_dent(dict(damage_type="dent", assignment=dict(name=name)))
+
+
+def test_exposed_bumper_needs_edges_and_retains_dislocation():
+    import numpy as np
+    from serein.matching.missing import refine_bumper_gap, assessments
+    from serein.matching.evidence import pack
+    from copy import deepcopy
+
+    upper = np.zeros((200, 300), bool)
+    upper[60:120, 20:280] = True
+    lower = np.roll(upper, 75, axis=0)
+    parts = [dict(id=key, name=name, mask=pack(mask), side="na", label_corroborated=key=="B")
+             for key, name, mask in [("T", "trunk_lid", upper), ("B", "rear_bumper", lower)]]
+    rows, layers, disposition = [], {}, []
+    for i, (label, pid) in enumerate([("missing part", "T"), ("dislocation", "T"),
+                                     ("dent", "T"), ("paint damage", "T"), ("dent", "B")]):
+        rows.append(dict(id=i, damage_type=label, evidence_ids=[i], defect_id=i,
+                         assignment=dict(part_id=pid, name=parts[int(pid=="B")]["name"])))
+        layers[i] = dict(damage=pack(upper if pid=="T" else lower))
+        disposition.append(dict(links=[i]))
+    original = deepcopy(rows)
+    refine_bumper_gap(Image.new("RGB", (300, 200)), parts, rows, layers, disposition)
+    assert rows == original
+    image = Image.fromarray((upper | lower).astype("uint8") * 200)
+    refine_bumper_gap(image, parts, rows, layers, disposition)
+    assert [r["damage_type"] for r in rows] == ["missing part", "dislocation", "dent"]
+    assert all(r["assignment"]["part_id"] == "B" for r in rows)
+    assert set(layers) == {0, 1, 4}
+    assert assessments(rows, layers)[0]["pre_check_hints"] == ["bumper_gap"]
+    assert disposition[2]["state"] == disposition[3]["state"] == "suppressed"
+
+
+def test_broken_lamp_conflict_selects_light_on_upload_and_reopen(monkeypatch):
+    import json
+    from serein.matching import snapshot as matching
+
+    parts = [("SAM", name, .94, rectangle(x, 4, w, 34))
+             for name, x, w in [("front bumper", 2, 80), ("right headlight", 12, 30)]]
+    detections = [(dict(damage="lamp broken", score=.86, box_xywh=[0, 0, 18, 12]),
+                   rectangle(20, 10, 18, 12))]
+    args = (Image.new("RGB", SHAPE[::-1]), ({"parts_sam": parts}, parts, {"damage_sam": detections}), jpeg(), 0)
+    with monkeypatch.context() as old:
+        old.setattr(matching, "resolve_lamps", lambda snapshot: set())
+        old.setattr(matching, "filter_incompatible_parts", lambda *args: None)
+        legacy, _ = build(*args)
+    assert legacy["local"]["unassigned"]
+    for snapshot in (build(*args)[0], matching.read_snapshot(json.dumps(legacy))[0]):
+        row, = snapshot["local"]["findings"]
+        assert row["assignment"]["name"] == "headlight"
+        assert row["assignment"]["side"] == "right"
+        assert snapshot["layers"][row["id"]]["intersection"]["area"] == 216
+        assert not snapshot["local"]["unassigned"]
+
+
+def test_special_confidence_only_keeps_missing_and_supported_seam():
+    import numpy as np
+    from serein.matching.selection import selected_masks
+
+    parts = [("SAM", "hood", .95, rectangle(0, 0, 48, 60)),
+             ("SAM", "front fender", .95, rectangle(48, 0, 48, 60))]
+    seam = rectangle(42, 15, 12, 12)
+    scratch = rectangle(5, 15, 12, 12)
+    def detection(score, mask):
+        return None, np.array([score]), type("Masks", (), {
+            "__getitem__": lambda self, key: self, "numpy": lambda self: [mask]})()
+    pred = {label: detection(.165, seam) for label in
+            ("dent", "paint damage", "lamp broken", "missing part", "scratch")}
+    assert [k for _, k, _ in selected_masks(pred, parts, .30)] == ["missing part", "dislocation"]
+    pred = {"scratch": detection(.29, scratch), "missing part": detection(.164, seam),
+            "dent": detection(.30, scratch)}
+    assert [k for _, k, _ in selected_masks(pred, parts, .30)] == ["dent"]
+
+
+def test_front_windshield_needs_matching_damage_on_upload_and_reopen(monkeypatch):
+    import json
+    from serein.matching import snapshot as matching
+
+    parts = [("SAM", "front windshield", .99, rectangle(0, 0, 48, 64)),
+             ("SAM", "rear windshield", .99, rectangle(48, 0, 48, 64))]
+    def mark(x, y):
+        return dict(damage="scratch", score=.99, box_xywh=[0, 0, 15, 7]), rectangle(x, y, 15, 7)
+    for sources, expected in [
+        ({"swin": [mark(5, 8)]}, []),
+        ({"damage_sam": [mark(5, 8)]}, []),
+        ({"swin": [mark(5, 8)], "damage_sam": [mark(5, 35)]}, []),
+        ({"swin": [mark(5, 8)], "damage_sam": [mark(6, 8)]}, ["front_windshield"]),
+        ({"swin": [mark(5, 8), mark(60, 8)]}, ["rear_windshield"]),
+    ]:
+        capture = ({"parts_sam": parts}, parts, sources)
+        args = Image.new("RGB", SHAPE[::-1]), capture, jpeg(), 0
+        with monkeypatch.context() as old:
+            old.setattr(matching, "filter_incompatible_parts", lambda *args: None)
+            legacy, _ = build(*args)
+        for result in (build(*args)[0], matching.read_snapshot(json.dumps(legacy))[0]):
+            assert [r["assignment"]["name"] for r in result["local"]["findings"]] == expected
+            assert result["evidence"] == legacy["evidence"]
+            assert len(result["layers"]) == len(expected)
+
+
+def test_report_fog_lights_require_two_models_bumper_does_not():
+    import json
+    from serein.matching.snapshot import read_report
+
+    for name in ("Left Fog Lamp", "right fog light", "headlight", "Left Taillight",
+                 "front windshield", "rear windshield", "front bumper"):
+        parts = [("SAM", name, .92, rectangle(0, 0, 48, 64))]
+        mark = (dict(damage="scratch", score=.97, box_xywh=[0, 0, 18, 12]), rectangle(6, 8, 18, 12))
+        for roles in (("swin",), ("damage_sam",), ("swin", "damage_sam")):
+            capture = ({"parts_sam": parts}, parts, {role: [mark] for role in roles})
+            snapshot, _ = build(Image.new("RGB", SHAPE[::-1]), capture, jpeg(), 0)
+            report, _ = read_report(json.dumps(snapshot))
+            assert bool(report["local"]["findings"]) == (len(roles) == 2 or name in ("front bumper", "rear windshield"))

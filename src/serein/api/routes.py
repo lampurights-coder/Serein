@@ -21,7 +21,7 @@ from serein.models import Snapshot, canonical, digest
 from serein.storage.repository import now
 from serein.storage.archive import object_prefix
 from fastapi.responses import JSONResponse
-from serein.matching.snapshot import incompatible_dent, paint_damage_on_unpainted_part, read_snapshot, retain_findings
+from serein.matching.snapshot import incompatible_dent, paint_damage_on_unpainted_part, read_report, retain_findings
 
 MAX = 16 * 1024**2
 
@@ -122,7 +122,7 @@ def make_router(repository, access, predictor, versions, workflow=None, *, lan_g
         return {"status": "ready", "csrf": access.request_token(request.cookies[COOKIE])}
 
     def document(record, *, attempt_id=None, reason=None, reused=False):
-        snapshot, repaired = read_snapshot(record.snapshot_json)
+        snapshot, repaired = read_report(record.snapshot_json)
         local = snapshot["local"]
         base = f"/v3/inspections/{record.inspection_id}"
         if workflow and not record.owner.startswith("lan-guest:"):
@@ -218,7 +218,7 @@ def make_router(repository, access, predictor, versions, workflow=None, *, lan_g
                 )
         if archive and existing and repository.archive_status(record.inspection_id) is None:
             repository.enqueue_archive(record.inspection_id)
-        snapshot, _ = read_snapshot(record.snapshot_json)
+        snapshot, _ = read_report(record.snapshot_json)
         local = snapshot["local"]
         if local_only or is_guest(request) or review_mode == "local":
             reason = "local_only"
@@ -330,7 +330,7 @@ def make_router(repository, access, predictor, versions, workflow=None, *, lan_g
 
     @router.get("/inspections/{inspection_id}/evidence")
     def evidence(inspection_id: str, owner: str = Depends(inspection_owner)):
-        saved, _ = read_snapshot(repository.read(owner, inspection_id).snapshot_json)
+        saved, _ = read_report(repository.read(owner, inspection_id).snapshot_json)
         return {k: saved[k] for k in ("evidence", "disposition", "transform")}
 
     @router.get("/inspections/{inspection_id}/panels/{part_id}/tiles")
@@ -338,7 +338,7 @@ def make_router(repository, access, predictor, versions, workflow=None, *, lan_g
         from serein.rendering.panel_damage import panel_masks, mask_tiles
 
         record = repository.read(owner, inspection_id)
-        snapshot, _ = read_snapshot(record.snapshot_json)
+        snapshot, _ = read_report(record.snapshot_json)
         if archive:
             tiles = archive.tiles(record, part_id, snapshot)
             if tiles is not None:
@@ -354,7 +354,7 @@ def make_router(repository, access, predictor, versions, workflow=None, *, lan_g
     ):
         from serein.rendering.panel_damage import panel_masks, overlay, color
 
-        snapshot, _ = read_snapshot(repository.read(owner, inspection_id).snapshot_json)
+        snapshot, _ = read_report(repository.read(owner, inspection_id).snapshot_json)
         panel, masks = panel_masks(snapshot, part_id)
         if not masks or (kind is not None and kind not in masks):
             raise error(404, "no_panel_damage", "No visible damage of this type on the selected panel")
@@ -371,7 +371,7 @@ def make_router(repository, access, predictor, versions, workflow=None, *, lan_g
     def pick(inspection_id: str, x: int, y: int, owner: str = Depends(inspection_owner)):
         from serein.matching.evidence import unpack
 
-        snapshot, _ = read_snapshot(repository.read(owner, inspection_id).snapshot_json)
+        snapshot, _ = read_report(repository.read(owner, inspection_id).snapshot_json)
         hits = []
         for row in snapshot["local"]["findings"]:
             layers = snapshot["layers"][row["id"]]
@@ -397,7 +397,7 @@ def make_router(repository, access, predictor, versions, workflow=None, *, lan_g
         inspection_id: str, attempt_id: str | None = None, owner: str = Depends(inspection_owner)
     ):
         record = repository.read(owner, inspection_id)
-        snapshot, _ = read_snapshot(record.snapshot_json)
+        snapshot, _ = read_report(record.snapshot_json)
         doc = document(record, attempt_id=attempt_id)
         return {
             view: summary(doc[view]["findings"], snapshot["layers"])
@@ -416,7 +416,7 @@ def make_router(repository, access, predictor, versions, workflow=None, *, lan_g
         owner: str = Depends(inspection_owner),
     ):
         record = repository.read(owner, inspection_id)
-        snapshot, _ = read_snapshot(record.snapshot_json)
+        snapshot, _ = read_report(record.snapshot_json)
         shown = (
             snapshot["local"]
             if view == "local"

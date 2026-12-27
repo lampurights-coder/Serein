@@ -5,6 +5,9 @@ import base64
 import time
 import importlib.util
 from serein.settings import paths
+from serein.matching.selection import SPECIAL_CONF, selected_masks
+from serein.matching.parts import part_family
+from serein.matching.snapshot import LIGHT_DAMAGE_PARTS
 import numpy as np
 from PIL import Image
 import torch
@@ -30,6 +33,9 @@ COLORS.update(
 )
 
 
+COLORS["dislocation"] = (255, 141, 35)
+
+
 class Damage:
     model_name = "CarDD SAM 3.1 epoch 2"
 
@@ -49,17 +55,12 @@ class Damage:
 
     def predict(self, image, parts, threshold, capture=None, compact=False, review_capture=None):
         started = time.perf_counter()
-        pred = self.net.predict(image, threshold)
+        pred = self.net.predict(image, min(threshold, SPECIAL_CONF))
         inferred = time.perf_counter()
         rgb = None if compact else np.array(image)
         rows = []
         masks = sorted(
-            [
-                (float(s), k, m)
-                for k, (_, scores, ms) in pred.items()
-                for s, m in zip(scores.tolist(), ms[:, 0].numpy())
-                if m.any()
-            ],
+            selected_masks(pred, parts, threshold),
             key=lambda t: -t[0],
         )
         for score, k, m in masks:
@@ -77,6 +78,9 @@ class Damage:
                 for label, cnt in sorted(overlap.items(), key=lambda item: -item[1])
                 if cnt >= 0.10 * area
             ]
+            if k in {"lamp broken", "broken headlight"}:
+                allowed = LIGHT_DAMAGE_PARTS["broken lamp"]
+                matches = [m for m in matches if part_family(m["part"])[0] in allowed][:1]
             rows.append(
                 dict(
                     id=len(rows) + 1,
@@ -92,7 +96,9 @@ class Damage:
                 capture.append((rows[-1], crop.copy()))
             if review_capture is not None:
                 saved_crop = capture[-1][1] if capture is not None else crop.copy()
-                review_capture.append((dict(rows[-1], _review_score=score), saved_crop))
+                # Comparison uses the fused masks to recheck seam ownership.
+                native = "scratch" if k == "dislocation" else k
+                review_capture.append((dict(rows[-1], damage=native, _review_score=score), saved_crop))
         if compact:
             return dict(
                 model=self.model_name,

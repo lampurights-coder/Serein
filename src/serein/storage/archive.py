@@ -11,7 +11,7 @@ import numpy as np
 
 from serein.matching.evidence import pack, unpack
 from serein.matching.parts import compatible_side, part_family
-from serein.matching.snapshot import read_snapshot
+from serein.matching.snapshot import read_report
 from serein.rendering.panel_damage import mask_tiles, panel_masks
 
 LOG = logging.getLogger(__name__)
@@ -89,7 +89,7 @@ class InspectionArchive:
 
     def publish(self, record):
         prefix = object_prefix(record)
-        snapshot, _ = read_snapshot(record.snapshot_json)
+        snapshot, _ = read_report(record.snapshot_json)
         parts = snapshot["local"]["parts"]
         findings = snapshot["local"]["findings"]
         layers = snapshot["layers"]
@@ -166,7 +166,7 @@ class InspectionArchive:
         image_key = self.image_key(record)
         if image_key is None:
             return None
-        snapshot, _ = read_snapshot(record.snapshot_json)
+        snapshot, _ = read_report(record.snapshot_json)
         return {
             "bucket": self.objects.bucket,
             "reference_image": image_key,

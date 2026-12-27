@@ -90,7 +90,7 @@ def register(app, root, engine, storage, luna, predict, assemble, telemetry, *, 
         image, capture = result.pop("_review_capture")
         family = engine.resident.fusion.part_family
         snapshot, upright = await asyncio.to_thread(
-            build, image, capture, raw, result["rotation"], family
+            build, image, capture, raw, result["rotation"], family, settings["damage_conf"]
         )
         labels = set(engine.resident.sam.prompts) | set(engine.resident.yolo.names)
         snapshot["taxonomy"] = sorted({part_family(label, family)[0] for label in labels})

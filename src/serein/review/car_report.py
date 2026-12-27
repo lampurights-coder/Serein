@@ -4,6 +4,7 @@ import base64
 import time
 import numpy as np
 from yolo_runtime import cv2
+from serein.matching.parts import agreement_family, compatible_side, part_family
 
 THRESHOLD = 0.30
 
@@ -24,7 +25,33 @@ def iou(a, b):
     return count / (p["area"] + q["area"] - count)
 
 
+def damage_key(label):
+    label = ALIAS.get(label, label)
+    return "broken lamp" if label in {"broken headlight", "broken taillight"} else label
+
+
+def confirmed_links(items, peers):
+    """Require the same damage on the same light or front windshield only."""
+    for row, mask in items:
+        keep = []
+        for link in row["parts"]:
+            name = link["part"]
+            family = agreement_family(name)
+            if family is None or any(
+                damage_key(peer["damage"]) == damage_key(row["damage"])
+                and any(agreement_family(p["part"]) == family
+                        and compatible_side(part_family(name)[1], part_family(p["part"])[1])
+                        for p in peer["parts"])
+                and iou((row, mask), (peer, region)) >= THRESHOLD
+                for peer, region in peers
+            ):
+                keep.append(link)
+        if keep or not row["parts"]:
+            yield dict(row, parts=keep), mask
+
+
 def group(a, b):
+    a, b = list(confirmed_links(a, b)), list(confirmed_links(b, a))
     # A connected group protects every region with a qualifying cross-model match.
     items = a + b
     parent = list(range(len(items)))
@@ -175,7 +202,9 @@ def draw(base, groups, part_masks, scale):
 
 
 def prepare(im, parts, a, b):
-    groups = group(a, b)
+    from serein.matching.missing import hood_report_items
+
+    groups = group(list(hood_report_items(a, parts)), list(hood_report_items(b, parts)))
     scale = min(1280 / max(im.size), 1.5)
     shape = tuple(max(1, round(s * scale)) for s in im.size)
     base = np.array(im.resize(shape))

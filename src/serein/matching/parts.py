@@ -20,6 +20,25 @@ def part_family(label, family=None):
     return base.replace(" ", "_"), side if side != "unknown" or base in labels.side_sensitive else "na"
 
 
+def is_front_windshield(name):
+    return part_family(name)[0] in {"front_windshield", "front_windscreen", "front_windshield_glass"}
+
+
+def agreement_family(name):
+    """Only these four part families require both damage specialists."""
+    if is_front_windshield(name):
+        return "front_windshield"
+    family = part_family(name)[0]
+    if family in {"headlight", "head_light", "headlamp", "head_lamp"}:
+        return "headlight"
+    if family in {"tail_light", "tail_lamp", "taillamp"}:
+        return "tail_light"
+    if family in {"fog_light", "fog_lamp", "foglight", "foglamp", "front_fog_light",
+                  "rear_fog_light", "front_fog_lamp", "rear_fog_lamp"}:
+        return "fog_light"
+    return None
+
+
 def compatible_side(a, b):
     return {a, b} != {"left", "right"}
 

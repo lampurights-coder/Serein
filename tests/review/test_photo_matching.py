@@ -326,3 +326,115 @@ def test_021803_one_trunk_and_paint_beside_plate(entry):
                 and f["assignment"]["name"] == "trunk_lid"]) == 1
     ids = set(snapshot["part_masks"]) | set(snapshot["layers"])
     assert all(set(row["links"]) <= ids for row in snapshot["disposition"])
+
+
+@pytest.mark.parametrize("entry", ["new_inspection", "reopened_inspection"])
+def test_059349_open_hood_is_present(entry):
+    case = json.loads(PHOTO_CASE.with_name("059349.json").read_text())
+    snapshot = (rebuild_inspection(case) if entry == "new_inspection"
+                else read_snapshot(json.dumps(case["saved"]))[0])
+    assert not snapshot["missing"]
+    assert not snapshot["local"]["unassigned"]
+    rows = snapshot["local"]["findings"]
+    assert sorted((f["damage_type"], f["assignment"]["name"]) for f in rows) == [
+        ("dislocation", "front_bumper"), ("dislocation", "front_fender")]
+    assert {f["id"] for f in rows} == snapshot["layers"].keys()
+
+
+def test_059349_hood_rule_preserves_unrelated_missing_parts():
+    from copy import deepcopy
+    from serein.matching.missing import visible_hood_conflicts
+    from serein.matching.evidence import pack
+
+    snap = json.loads(PHOTO_CASE.with_name("059349.json").read_text())["saved"]
+    rows = snap["local"]["findings"]
+    small = unpack(snap["layers"]["F1"]["damage"])
+    small[:, 600:] = False
+    for key, part in [("hood", "hood"), ("lamp", "headlight"), ("small", None)]:
+        f = deepcopy(rows[0])
+        f["id"] = key
+        f["assignment"].update(name=part, part_id=part)
+        rows.append(f)
+        snap["layers"][key] = dict(damage=pack(small)) if key == "small" else snap["layers"]["F1"]
+    assert visible_hood_conflicts(snap) == {"F1", "F2", "hood"}
+    snap["local"]["parts"] = [p for p in snap["local"]["parts"] if p["name"] != "hood"]
+    assert not visible_hood_conflicts(snap)
+
+
+@pytest.mark.parametrize("entry", ["new_inspection", "reopened_inspection"])
+def test_036554_one_headlight_for_seam_and_both_lamp_marks(entry):
+    case = json.loads(PHOTO_CASE.with_name("036554.json").read_text())
+    snapshot = (rebuild_inspection(case) if entry == "new_inspection"
+                else read_snapshot(json.dumps(case["saved"]))[0])
+    local = snapshot["local"]
+    assert [p["id"] for p in local["parts"] if p["name"] == "headlight"] == ["P7"]
+    links = [f["assignment"]["name"] for f in local["findings"] if "swin-5" in f["evidence_ids"]]
+    assert sorted(links) == ["front_bumper", "front_fender", "headlight", "hood"]
+    lamps = [f for f in local["findings"] if f["damage_type"] == "broken lamp"]
+    assert [f["assignment"]["part_id"] for f in lamps] == ["P7", "P7"]
+    assert "P6" not in snapshot["part_masks"]
+    assert set(snapshot["layers"]) == {f["id"] for f in local["findings"]}
+    assert all("P6" not in item["links"] for item in snapshot["disposition"])
+
+
+@pytest.mark.parametrize("entry", ["new_inspection", "reopened_inspection"])
+def test_045570_raised_hood_exposes_bay_and_preserves_fender_dents(entry):
+    case = json.loads(PHOTO_CASE.with_name("045570.json").read_text())
+    snapshot = (rebuild_inspection(case) if entry == "new_inspection"
+                else read_snapshot(json.dumps(case["saved"]))[0])
+    rows = snapshot["local"]["findings"]
+    assert not snapshot["missing"]
+    assert not any(f["damage_type"] == "missing part" for f in rows)
+    assert [f["assignment"]["name"] for f in rows if f["damage_type"] == "dent"] == [
+        "front_fender", "front_fender"]
+    assert any(p["name"] == "hood" for p in snapshot["local"]["parts"])
+    assert snapshot["layers"].keys() == {f["id"] for f in rows}
+
+
+def test_045570_closed_hood_and_separate_small_vacancy():
+    from serein.matching.missing import visible_hood_conflicts
+    from serein.matching.evidence import pack
+
+    snap = json.loads(PHOTO_CASE.with_name("045570.json").read_text())["saved"]
+    bay = unpack(snap["layers"]["F1"]["damage"])
+    bay[:, 360:] = False
+    snap["layers"]["F1"]["damage"] = pack(bay)
+    assert visible_hood_conflicts(snap) == {"F14", "F15"}
+    panel = unpack(snap["part_masks"]["P6"])
+    snap["part_masks"]["P6"] = pack(np.roll(panel, 310, axis=0))
+    assert not visible_hood_conflicts(snap)
+
+
+def test_045570_standalone_report_rejects_bay_and_background():
+    from serein.matching.missing import hood_report_items
+
+    case = json.loads(PHOTO_CASE.with_name("045570.json").read_text())
+    parts = [(p["source"], p["label"], p["score"], unpack(p["mask"])) for p in case["fused_parts"]]
+    items = []
+    for row in case["saved"]["evidence"]:
+        if row["native_class"] == "missing part":
+            x, y, w, h = row["bounding_box"]
+            items.append((dict(damage="missing part", parts=[], box_xywh=[x, y, w, h]),
+                          unpack(row["binary_mask"])[y:y+h, x:x+w]))
+    assert len(items) == 2
+    assert not list(hood_report_items(items, parts))
+
+
+@pytest.mark.parametrize("entry", ["new_inspection", "reopened_inspection"])
+@pytest.mark.parametrize("photo", ["040493", "036554", "045570", "038947"])
+def test_report_filters_single_model_light_links_only(photo, entry):
+    from serein.matching.snapshot import read_report
+
+    case = json.loads(PHOTO_CASE.with_name(photo + ".json").read_text())
+    saved = case["saved"] if entry == "reopened_inspection" else rebuild_inspection(case)
+    raw = json.dumps(saved)
+    original, _ = read_snapshot(raw)
+    report, _ = read_report(raw)
+    expected = [f for f in original["local"]["findings"]
+                if f["assignment"]["name"] not in {"headlight", "tail_light", "fog_lamp", "fog_light", "front_windshield"}
+                or f["agreement"] == "both"]
+    assert report["local"]["findings"] == expected
+    assert report["layers"].keys() == {f["id"] for f in expected}
+    assert report["evidence"] == original["evidence"]
+    if photo == "045570":
+        assert any(f["assignment"]["name"] == "headlight" and f["agreement"] == "both" for f in expected)
