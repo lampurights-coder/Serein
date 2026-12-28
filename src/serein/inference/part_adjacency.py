@@ -3,13 +3,13 @@
 import numpy as np
 from scipy.ndimage import maximum_filter
 
-from serein.matching.parts import part_family
+from serein.matching.parts import compatible_side, part_family
 
 
 # Physical neighbors for the SAM parts vocabulary, with left/right implicit.
 ADJACENCY = {
     "hood": {"front_fender", "grille", "headlight", "front_windshield"},
-    "front_bumper": {"grille", "headlight", "front_fender", "license_plate"},
+    "front_bumper": {"front_wheel", "grille", "headlight", "front_fender", "license_plate"},
     "front_fender": {"headlight", "front_wheel", "front_door"},
     "front_door": {"rear_door", "front_side_window", "side_mirror", "rocker_panel"},
     "rear_door": {"rear_quarter_panel", "rear_side_window", "rocker_panel"},
@@ -19,7 +19,7 @@ ADJACENCY = {
     "rear_windshield": {"trunk_lid"},
     "trunk_lid": {"rear_quarter_panel", "tail_light", "rear_bumper", "license_plate"},
     "rear_quarter_panel": {"rear_wheel", "tail_light", "rear_bumper"},
-    "rear_bumper": {"tail_light", "license_plate"},
+    "rear_bumper": {"rear_wheel", "tail_light", "license_plate"},
 }
 
 
@@ -35,7 +35,141 @@ def _family(item):
     return part_family(item[1])[0]
 
 
-def correct_part_layout(fused, sam, yolo, viewpoint):
+# Opposite-end labels can describe the same outline. Only select among
+# observed labels. A weak, isolated contradiction has no replacement label.
+END_PAIRS = (
+    ("hood", "trunk_lid"), ("front_bumper", "rear_bumper"),
+    ("front_windshield", "rear_windshield"), ("headlight", "tail_light"),
+    ("front_fender", "rear_quarter_panel"), ("front_wheel", "rear_wheel"),
+    ("front_door", "rear_door"), ("front_side_window", "rear_side_window"),
+)
+END = {name: end for pair in END_PAIRS for name, end in zip(pair, ("front", "rear"))}
+END["grille"] = "front"
+# Do not discard a distinct wheel, fender, door or side window on a side view.
+END_LANDMARKS = {
+    "front": {"front_bumper", "headlight", "front_fender", "hood", "grille", "front_windshield"},
+    "rear": {"rear_bumper", "tail_light", "rear_quarter_panel", "trunk_lid", "rear_windshield"},
+}
+END_ONLY = {"front_bumper", "rear_bumper", "headlight", "tail_light", "hood", "trunk_lid", "grille"}
+VIEWS = {"front", "rear", "left", "right", "front-left", "front-right", "rear-left", "rear-right"}
+
+
+def _contradictions(items, yolo, viewpoint, family):
+    view = viewpoint.get("view")
+    score = viewpoint.get("score") or 0
+    if view not in VIEWS or not .80 <= score <= 1 or not items:
+        return {}
+    names, sides = zip(*(part_family(label, family) for _, label, _, _ in items))
+    masks = [item[3] for item in items]
+    scores = [item[2] for item in items]
+    rivals = {}
+    for front, rear in END_PAIRS:
+        if front not in names or rear not in names:
+            continue
+        for i, name in enumerate(names):
+            if name != front:
+                continue
+            for j, other in enumerate(names):
+                if other != rear or not compatible_side(sides[i], sides[j]):
+                    continue
+                overlap = _iou(masks[i], masks[j])
+                if overlap >= .85:
+                    rivals.setdefault(i, []).append((j, overlap))
+                    rivals.setdefault(j, []).append((i, overlap))
+
+    # Neither participant in a disputed pair can vote on another pair.
+    anchors = [i for i, score in enumerate(scores) if score >= .75 and i not in rivals]
+    if not anchors:
+        return {}
+    # Sample only the neighborhood test. IoU and the returned masks are full resolution.
+    step = max(1, min(masks[0].shape) // 240)
+    small = [m[::step, ::step] for m in masks]
+    radius = max(2, round(.025 * np.hypot(*small[0].shape)))
+
+    def neighbors(i):
+        mask = small[i]
+        size = np.count_nonzero(mask)
+        if size < 25:
+            return set()
+        band = maximum_filter(mask, size=2 * radius + 1) & ~mask
+        found = set()
+        for j in anchors:
+            if i == j or not compatible_side(sides[i], sides[j]):
+                continue
+            ref = small[j]
+            area = min(size, np.count_nonzero(ref))
+            if area >= 25 and np.count_nonzero(band & ref) >= .02 * area and _iou(mask, ref) <= .15:
+                found.add(names[j])
+        return found
+
+    def corroborated(i):
+        if items[i][0] == "SAM+YOLO":
+            return True
+        for _, label, score, mask in yolo:
+            name, side = part_family(label, family)
+            if (name == names[i] and compatible_side(side, sides[i])
+                    and score >= .62 and _iou(masks[i], mask) >= .55):
+                return True
+        return False
+
+    def support(i, nearby):
+        name = names[i]
+        return {n for n in nearby if n in ADJACENCY.get(name, ()) or name in ADJACENCY.get(n, ())}
+
+    rejected = {}
+    for i, matches in rivals.items():
+        if len(matches) != 1:
+            continue
+        j, overlap = matches[0]
+        if i > j or len(rivals[j]) != 1:
+            continue
+        # Compare both names against the same local context, ignoring shared neighbors.
+        nearby = neighbors(i) & neighbors(j)
+        first, second = support(i, nearby), support(j, nearby)
+        if first > second:
+            keep, drop, votes = i, j, first - second
+        elif second > first:
+            keep, drop, votes = j, i, second - first
+        else:
+            continue  # Tied, or each name has independent support.
+        if view in {"front", "rear"} and END[names[keep]] != view:
+            continue
+        if corroborated(drop) or (len(votes) < 2 and not corroborated(keep)):
+            continue
+        if scores[keep] < .55 and not corroborated(keep):
+            continue
+        rejected[drop] = dict(action="suppress", instance=drop, original=items[drop][1],
+                              label=items[keep][1], original_score=float(scores[drop]),
+                              evidence=[view + " view", f"{overlap:.1%} opposite-label mask IoU",
+                                        "Supported by " + ", ".join(sorted(votes))])
+
+    for i, name in enumerate(names):
+        if name not in END_ONLY or i in rivals or scores[i] >= .55 or items[i][0] != "SAM":
+            continue
+        own = END[name]
+        opposite = "rear" if own == "front" else "front"
+        if view.split("-")[0] == own or corroborated(i):
+            continue
+        nearby = neighbors(i)
+        conflicts = nearby & END_LANDMARKS[opposite]
+        if len(conflicts) < 2 or nearby & END_LANDMARKS[own]:
+            continue
+        if not conflicts.intersection({"front_bumper", "headlight", "grille", "rear_bumper", "tail_light"}):
+            continue
+        rejected[i] = dict(action="suppress", instance=i, original=items[i][1], label=None,
+                           original_score=float(scores[i]),
+                           evidence=[view + " view", "Conflicting neighbors: " + ", ".join(sorted(conflicts))])
+    return rejected
+
+
+def correct_part_layout(fused, sam, yolo, viewpoint, family=None):
+    """Run existing layout repairs first. Never invent a part or change mask pixels."""
+    items, changes = _repair_layout(fused, sam, yolo, viewpoint)
+    rejected = _contradictions(items, yolo, viewpoint, family)
+    return [item for i, item in enumerate(items) if i not in rejected], changes + list(rejected.values())
+
+
+def _repair_layout(fused, sam, yolo, viewpoint):
     """Return updated masks plus the evidence for each correction."""
     if not fused:
         return fused, []

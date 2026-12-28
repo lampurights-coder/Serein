@@ -10,6 +10,10 @@ WINDSHIELD_PARTS = {
     "front_windshield", "rear_windshield", "back_windshield", "windshield",
     "front_windscreen", "rear_windscreen", "windscreen",
 }
+DENT_EXCLUSIONS = WINDSHIELD_PARTS | {
+    "headlight", "headlamp", "head_light", "head_lamp",
+    "front_windshield_glass", "rear_windshield_glass", "back_windshield_glass",
+}
 BUMPERS = {"front_bumper", "rear_bumper"}
 BUMPER_OWNER = "Overlapping masks identify the same bumper"
 DOOR_FAMILIES = {"front_door", "rear_door"}

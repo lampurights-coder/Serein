@@ -64,7 +64,7 @@ function render(value) {
     $("baseline").href = value.baseline_url;
     if (!$("photo").hasAttribute("src")) $("photo").src = value.original_url;
     const shown = value.local;
-    for (const button of $("layers").querySelectorAll("button:not([data-layer=original])")) {
+    for (const button of $("layers").querySelectorAll("button:not([data-layer=original]):not([data-layer=model-comparison])")) {
         button.disabled = (selected?.damage_type === "missing part" && button.dataset.layer !== "damage") || !shown.findings.some(r => button.dataset.layer==="damage" || r.assignment.part_id);
     }
     const parts = Object.fromEntries(shown.parts.map(p => [p.id, p]));
@@ -273,9 +273,31 @@ async function showLayer(layer) {
     closePanel();
     const request = ++layerRequest;
     if (!report) return;
+    $("photo").removeAttribute("aria-busy");
     if (layer === "original") {
         $("photo").src = report.original_url;
         $("selection").textContent=guide;
+    } else if (layer === "model-comparison") {
+        $("selection").textContent = "Preparing the model comparison...";
+        $("photo").setAttribute("aria-busy", "true");
+        try {
+            const response = await fetch(reportUrl() + "/model-comparison");
+            if (!response.ok) {
+                const body = await response.json().catch(() => ({}));
+                throw Error(body.detail?.message || "The model comparison could not be loaded.");
+            }
+            const data = await response.blob();
+            if (request !== layerRequest) return;
+            const blob = URL.createObjectURL(data);
+            $("photo").addEventListener("load", () => URL.revokeObjectURL(blob), {once:true});
+            $("photo").src = blob;
+            $("selection").textContent = "Pink shows shared pixels. Cyan shows Swin-L only. Part and damage labels are model predictions.";
+        } catch (err) {
+            if (request === layerRequest) $("selection").textContent = err.message;
+            return;
+        } finally {
+            if (request === layerRequest) $("photo").removeAttribute("aria-busy");
+        }
     }
     else if (selected) {
         $("selection").textContent=selected.assignment.share===null ? "Overlap unavailable" :
@@ -385,7 +407,7 @@ $("rawMasks").onchange = resetSelection;
 $("layers").onclick = event => {
     const mode = event.target.dataset.layer;
     if (!mode) return;
-    if (mode!=="original" && (!selected || (mode!=="damage" && !selected.assignment.part_id))) {
+    if (mode!=="original" && mode!=="model-comparison" && (!selected || (mode!=="damage" && !selected.assignment.part_id))) {
         const button = $("rows").querySelector(mode==="damage" ? "button" : 'button[data-assigned=true]');
         if (button) { button.dataset.mode=mode; button.click(); }
         return;
@@ -394,7 +416,7 @@ $("layers").onclick = event => {
 };
 $("photo").onclick = async event => {
     const image = $("photo"), rect=image.getBoundingClientRect();
-    if (!report || !image.naturalWidth) return;
+    if (!report || !image.naturalWidth || $("layers").querySelector('[data-layer="model-comparison"][aria-pressed="true"]')) return;
     const scale=Math.min(rect.width/image.naturalWidth,rect.height/image.naturalHeight);
     const x=Math.floor((event.clientX-rect.left-rect.width/2)/scale+image.naturalWidth/2);
     const y=Math.floor((event.clientY-rect.top-rect.height/2)/scale+image.naturalHeight/2);

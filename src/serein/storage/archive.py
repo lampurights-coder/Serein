@@ -13,6 +13,7 @@ import numpy as np
 from serein.matching.evidence import pack, unpack
 from serein.matching.parts import compatible_side, part_family
 from serein.matching.snapshot import read_report
+from serein.matching.policy import rules
 from serein.rendering.panel_damage import mask_tiles, panel_masks
 
 LOG = logging.getLogger(__name__)
@@ -177,11 +178,22 @@ class InspectionArchive:
         if image_key is None:
             return None
         snapshot, _ = read_report(record.snapshot_json)
+        damage = [f"damage/{f['id']}.json" for f in snapshot["local"]["findings"]]
+        # Older archives are immutable. Their IDs can differ from the current
+        # dashboard after a policy change, so return the objects actually saved.
+        versions = json.loads(record.settings_json).get("versions", {})
+        if isinstance(self.objects, MinioObjects) and (
+            "vacancy_remainder" not in versions or versions.get("geometry") != f"connected-v{rules.version}"
+        ):
+            prefix = image_key.removesuffix("image.png")
+            damage = [obj.object_name.removeprefix(prefix) for obj in
+                      self.objects.client.list_objects(self.objects.bucket, prefix=prefix + "damage/")
+                      if obj.object_name.endswith(".json")]
         return {
             "bucket": self.objects.bucket,
             "reference_image": image_key,
             "parts": [f"parts/{p['id']}.json" for p in snapshot["local"]["parts"]],
-            "damage": [f"damage/{f['id']}.json" for f in snapshot["local"]["findings"]],
+            "damage": damage,
         }
 
     def image(self, record, kind):

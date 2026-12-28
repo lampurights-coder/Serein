@@ -193,7 +193,7 @@ class Resident:
         if rules:
             fused, report["layout"] = layout(fused, yolo, self.sam.last, fu.part_family)
             started = time.perf_counter()
-            fused, corrections = correct_part_layout(fused, sam, yolo, self.sam.last)
+            fused, corrections = correct_part_layout(fused, sam, yolo, self.sam.last, fu.part_family)
             report["layout"]["adjacency_ms"] = round((time.perf_counter() - started) * 1000, 3)
             report["layout"]["corrections"].extend(corrections)
         else:

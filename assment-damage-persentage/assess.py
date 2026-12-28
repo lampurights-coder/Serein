@@ -137,6 +137,29 @@ def matching_bumper(region, panels, parts):
     return None
 
 
+def dislocation_candidates(region, panels, parts):
+    """Only nearby, visible panel IDs, using Serein's resolution-scaled seam distance."""
+    from scipy.ndimage import distance_transform_edt
+
+    radius = max(2, round(24 * np.sqrt(region.size / (1024 * 768))))
+    x, y, right, bottom = Image.fromarray(region).getbbox()
+    window = np.s_[max(0, y-radius):bottom+radius, max(0, x-radius):right+radius]
+    distance = distance_transform_edt(~region[window])
+    result = {}
+    for ref, panel in panels.items():
+        name = base_part(parts[ref]["label"])
+        if name not in PARTS or name.endswith(("wheel", "windshield")):
+            continue
+        local = panel[window]
+        if not local.any():
+            continue
+        gap = float(distance[local].min())
+        if gap <= radius:
+            result[Path(ref).stem] = dict(label=parts[ref]["label"], gap_px=round(gap, 1),
+                                           box_xyxy=list(Image.fromarray(panel).getbbox()))
+    return result
+
+
 def prepare(image, parts, damage, *, full_area_percent=None):
     data, overlay, _ = prepare_with_panels(image, parts, damage, full_area_percent=full_area_percent)
     return data, overlay
@@ -180,7 +203,8 @@ def prepare_with_panels(image, parts, damage, *, full_area_percent=None):
             groups.setdefault(owner, {})[fid] = "missing part"
         else:
             targets.append(dict(id=fid, label="missing part", findings={fid:"missing part"},
-                                coverage_pct=None, damage_count=1))
+                                coverage_pct=None, damage_count=1,
+                                dislocation_candidates=dislocation_candidates(regions[fid], panels, parts)))
 
     for ref, findings in groups.items():
         panel = panels[ref]
@@ -211,6 +235,8 @@ def prepare_with_panels(image, parts, damage, *, full_area_percent=None):
     data = dict(targets=targets, automatic=direct, unresolved=unknown, full_area_percent=float(cutoff),
                 visible_parts={Path(k).stem: parts[k]["label"] for k in panels},
                 allowed_missing=sorted(set(PARTS) | {base_part(p["label"]) for p in parts.values()}))
+    if any(t.get("dislocation_candidates") for t in targets):
+        data["frame_wh"] = list(image.size)
     return data, overlay, panels
 
 
@@ -260,13 +286,55 @@ def cached_report(path, data=None):
     return report
 
 
+def resolve_dislocations(data, rows):
+    """Reinterpret a standalone vacancy only. Copy targets so retries keep the original evidence."""
+    targets = {t["id"]: t for t in data["targets"]}
+    automatic_parts = {t["id"]: t for t in data["automatic"]}
+    answers = {row["id"]: row for row in rows}
+    if len(answers) != len(rows) or answers.keys() != targets.keys():
+        raise ValueError("Duplicate or unexpected target")
+
+    # Resolve in request order even when a provider returns the rows out of order.
+    for fid in list(targets):
+        row = answers[fid]
+        pid = row.get("dislocated_part_id")
+        if row["label"] != "dislocation":
+            if pid is not None:
+                raise ValueError("Part ID is only valid for dislocation")
+            continue
+        source = targets[fid]
+        if source["label"] != "missing part":
+            raise ValueError("Only a missing-part candidate can be reinterpreted")
+        candidates = source.get("dislocation_candidates", {})
+        if (not isinstance(pid, str) or pid not in candidates or pid not in data["visible_parts"]
+                or not isinstance(row.get("reason"), str) or not row["reason"].strip()):
+            answers[fid] = dict(id=fid, label="unknown", points=None,
+                                reason="No supported displaced part. Review the marked area.")
+            continue
+
+        label = data["visible_parts"][pid]
+        del targets[fid], answers[fid]
+        group = automatic_parts if automatic(label) else targets
+        existing = group.get(pid)
+        if existing is None:
+            existing = dict(id=pid, label=label, findings={}, coverage_pct=None)
+            if group is targets:
+                answers[pid] = dict(row, id=pid, label=label)
+        findings = {**existing["findings"], fid: "dislocation"}
+        # Keep the original vacancy mask for display. A gap is not damaged panel area.
+        reasons = {**existing.get("dislocations_from_missing", {}), fid: row["reason"]}
+        group[pid] = dict(existing, findings=findings, damage_count=len(findings),
+                          dislocations_from_missing=reasons)
+    return targets, list(automatic_parts.values()), list(answers.values())
+
+
 def decide(data, rows):
-    expected = {t["id"]: t for t in data["targets"]}
-    if not isinstance(rows, list) or len(rows) != len(expected):
+    if not isinstance(rows, list) or len(rows) != len(data["targets"]):
         raise ValueError("Incomplete Luna response")
+    expected, direct, rows = resolve_dislocations(data, rows)
     result = [dict(t, points=None, total=None, action="replace", reason="Lamp or windshield rule")
-              for t in data["automatic"]]
-    bumper_targets = {base_part(t["label"]): t["id"] for t in data["targets"]
+              for t in direct]
+    bumper_targets = {base_part(t["label"]): t["id"] for t in expected.values()
                       if base_part(t["label"]) in BUMPER_NEIGHBORS}
     same_bumper = {}
     for row in rows:
@@ -296,7 +364,7 @@ def decide(data, rows):
                 raise ValueError("No dislocation evidence")
             points = area_points(target, points)
             total = sum(points.values())
-            action = "replace" if total > 60 else "repair"
+            action = "replace" if total > 45 else "repair"
         result.append(dict(target, label=label, points=points, total=total, action=action, reason=row["reason"]))
     for name, duplicates in same_bumper.items():
         findings = [r for r in result if base_part(r["label"]) == name]
@@ -341,7 +409,11 @@ def provider_key(route=None):
 def request_body(data, images, *, route=None, max_output_tokens=None):
     string = {"type": "string"}
     points = obj({k: dict(type="integer", minimum=0, maximum=v) for k,v in LIMITS.items()})
-    row = obj(dict(id=string, label=string, reason=string, points={"anyOf":[points, {"type":"null"}]}))
+    choices = sorted({pid for t in data["targets"] for pid in t.get("dislocation_candidates", {})})
+    fields = dict(id=string, label=string, reason=string, points={"anyOf": [points, {"type":"null"}]})
+    if choices:
+        fields["dislocated_part_id"] = {"anyOf": [dict(type="string", enum=choices), {"type":"null"}]}
+    row = obj(fields)
     schema = obj({"rows":dict(type="array", items=row)})
     content = [dict(type="input_text", text=json.dumps(data))]
     for image in images:

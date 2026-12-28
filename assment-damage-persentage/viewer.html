@@ -13,11 +13,11 @@
 <details><summary>How scoring works</summary>
 <p>Coverage is the percentage of the visible panel covered by the combined damage masks. Shared pixels count once. The count shown is the number of saved masks. The model groups overlapping detections when they depict the same defect.</p>
 <p>At or above the configured coverage threshold, area scores 60 points. Below the threshold the model chooses 0 to 60 using the photo and coverage. It can award up to 10 points for listed, visible dislocation and up to 30 points for distinct defects, guided by 10 points each.</p>
-<p>Above 60 total suggests replacement. A total of 60 or less suggests repair. Damaged lamps and windshields go straight to replacement. For a missing part, the model first identifies the component from supported labels or flags it for review.</p></details>
+<p>Above 45 total suggests replacement. A total of 45 or less suggests repair. Damaged lamps and windshields go straight to replacement. For a missing part, the model first identifies the component from supported labels or flags it for review.</p></details>
 <details><summary>Evidence sent to the model</summary><pre id="json"></pre></details></article>
 <aside><div class=line><h2>Findings</h2><small id="status"></small></div>
 <small>Select a row to see its damage mask.</small><div id="rows"></div><div id="reason"></div></aside></section>
-<footer><small>Area 60 + dislocation 10 + damage count 30. Above 60 suggests replacement. Lamps and windshields bypass scoring. Review recommendations before use.</small></footer>
+<footer><small>Area 60 + dislocation 10 + damage count 30. Above 45 suggests replacement. Lamps and windshields bypass scoring. Review recommendations before use.</small></footer>
 </main>
 <script>
 const el=id=>document.getElementById(id), ctx=el('photo').getContext('2d');
@@ -65,7 +65,7 @@ function draw(mode){
  el('damage').disabled=!row;
  el('part').disabled=!panel;
  const caption=el('caption');
- caption.textContent=mode==='overlay'?'Cyan shows missing components. Orange shows other damage.':'Original photo as prepared for Luna.';
+ caption.textContent=mode==='overlay'?'Cyan shows possible missing or displaced parts. Orange shows other damage.':'Original photo as prepared for Luna.';
  if(!row){el('reason').textContent='';return}
  if(mode==='part'||mode==='damage'){
   const showingPart=mode==='part';
@@ -79,7 +79,9 @@ function draw(mode){
   caption.textContent=showingPart?'Part mask / '+row.label:'Selected damage / '+row.label+' / '+ids.join(', ');
  }
  const p=row.points;
- el('reason').textContent=[p?'Area '+p.area+' + Dislocation '+p.dislocation+' + Count '+p.count+' = '+row.total+'/100':'',row.full_area_points && p ? "Full area score applied by the assessment rule." : "",row.reason].filter(Boolean).join('\n')
+ el('reason').textContent=[p?'Area '+p.area+' + Dislocation '+p.dislocation+' + Count '+p.count+' = '+row.total+'/100':'',row.full_area_points && p ? "Full area score applied by the assessment rule." : "",row.reason,
+  ...Object.entries(row.dislocations_from_missing||{}).filter(([id,reason])=>reason!==row.reason)
+    .map(([id,reason])=>id+' / '+reason)].filter(Boolean).join('\n')
 }
 function render(){
  const {data,report,status}=current,paid=data.targets.length>0;
@@ -95,8 +97,9 @@ function render(){
  b.querySelector('span').textContent=row.id+' / '+row.label;
  let act=b.querySelector('b');act.textContent=(row.total!=null?row.total+' / ':'')+(row.action||(status==='Running'?'Pending':status==='Ready'?'Unscored':'No score'));if(row.action==='replace')act.className='replace';
  const evidence=[...data.targets,...data.automatic].find(item=>item.id===row.id)||row;
- const count=evidence.damage_count??Object.keys(row.findings).length;
+ const count=row.damage_count??evidence.damage_count??Object.keys(row.findings).length;
  const measures=[count+(count===1?' damage mask':' damage masks')];
+ if(row.dislocations_from_missing)measures.push('Reclassified from missing part / '+Object.keys(row.dislocations_from_missing).join(', '));
  if(evidence.coverage_pct!=null)measures.push(evidence.coverage_pct+'% coverage');
  if(evidence.affected_pixels!=null)measures.push(evidence.affected_pixels+' / '+evidence.visible_pixels+' px');
  if(!report&&evidence.full_area_points&&!row.action)measures.push('60 area points');

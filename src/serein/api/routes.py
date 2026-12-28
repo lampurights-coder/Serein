@@ -90,6 +90,8 @@ class ComparisonRoute(APIRoute):
 def make_router(repository, access, predictor, versions, workflow=None, *, lan_guests=False, archive=None, local_only=False):
     router = APIRouter(prefix="/v3", tags=["Comparison"], route_class=ComparisonRoute)
     local_slot = asyncio.Lock()
+    if local_only:
+        versions = {**versions, "vacancy_remainder": 1}
 
     def is_guest(request):
         return lan_guests and is_lan(request) and not is_trusted(request)
@@ -331,6 +333,21 @@ def make_router(repository, access, predictor, versions, workflow=None, *, lan_g
             raw, media_type=media,
             headers={"X-Content-Type-Options": "nosniff", "X-Serein-Storage": source},
         )
+
+    @router.get("/inspections/{inspection_id}/model-comparison")
+    def model_comparison(inspection_id: str, owner: str = Depends(inspection_owner)):
+        from serein.rendering.source_comparison import render_source_comparison
+
+        record = repository.read(owner, inspection_id)
+        snapshot = json.loads(record.snapshot_json)
+        settings = json.loads(record.settings_json).get("settings", {})
+        raw, source = inspection_image(owner, inspection_id, "upright")
+        try:
+            image = render_source_comparison(raw, snapshot, settings.get("damage_conf", .30))
+        except ValueError as exc:
+            raise error(422, "evidence_mismatch", str(exc)) from None
+        return Response(image, media_type="image/png",
+                        headers={"X-Serein-Storage": source, "Cache-Control": "no-store"})
 
     @router.get("/inspections/{inspection_id}/evidence")
     def evidence(inspection_id: str, owner: str = Depends(inspection_owner)):

@@ -4,7 +4,9 @@
 import numpy as np
 from scipy import ndimage
 
+from .assignment import BUMPERS, DENT_EXCLUSIONS
 from .evidence import pack, unpack
+from .policy import rules
 from .parts import is_front_windshield, part_family
 
 BUMPER_GAP = "Rear bumper visible below its expected mounting position"
@@ -138,29 +140,36 @@ def exposed_bay(region, hood):
 def hood_report_items(items, parts):
     """Apply the hood guard to the standalone damage report, retaining other links."""
     hoods = [m for _, name, _, m in parts if part_family(name)[0] == "hood"]
-    if not hoods:
-        yield from items
-        return
+    visible_bumpers = {part_family(name)[0] for _, name, _, m in parts if m.any()} & BUMPERS
     glass = [m for _, name, _, m in parts if is_front_windshield(name)]
     raised = [h for h in hoods if raised_hood(h, glass)]
     for row, crop in items:
         missing = row["damage"] == "missing part"
+        if missing and any(part_family(link["part"])[0] in visible_bumpers
+                           and link.get("fraction", 0) >= rules.minimum_part_share for link in row["parts"]):
+            continue
+        if row["damage"] == "dent" and row["parts"]:
+            links = [link for link in row["parts"] if part_family(link["part"])[0] not in DENT_EXCLUSIONS]
+            if not links:
+                continue
+            row = dict(row, parts=links)
         if not missing and not (raised and row["damage"] == "dent"):
             yield row, crop
             continue
+        if missing and raised and (not row["parts"] or any(
+                part_family(link["part"])[0] in {"hood", "grille"} for link in row["parts"])):
+            x, y, w, h = row["box_xywh"]
+            if not row["parts"] and not any(np.any(mask[y:y+h, x:x+w] & crop) for _, _, _, mask in parts):
+                continue
+            # A grille link can cover the open bay. Check the mask before keeping any links.
+            region = np.zeros_like(raised[0], dtype=bool)
+            region[y:y+h, x:x+w] = crop
+            if any(exposed_bay(region, panel) for panel in raised):
+                continue
         links = [link for link in row["parts"] if part_family(link["part"])[0] != "hood"]
         if links:
             yield dict(row, parts=links), crop
         elif not row["parts"]:
-            if missing and raised:
-                x, y, w, h = row["box_xywh"]
-                # Apply the dashboard's off-vehicle guard to background seen around the lid.
-                if not any(np.any(mask[y:y+h, x:x+w] & crop) for _, _, _, mask in parts):
-                    continue
-                region = np.zeros_like(raised[0], dtype=bool)
-                region[y:y+h, x:x+w] = crop
-                if any(exposed_bay(region, panel) for panel in raised):
-                    continue
             yield row, crop
 
 
@@ -173,11 +182,16 @@ def visible_hood_conflicts(snapshot):
     missing = [f for f in snapshot["local"]["findings"] if f["damage_type"] == "missing part"]
     rejected = {f["id"] for f in missing if f["assignment"]["name"] == "hood"}
     masks = snapshot.get("part_masks", {})
-    unknown = {f["id"]: unpack(snapshot["layers"][f["id"]]["damage"])
-               for f in missing if f["assignment"]["part_id"] is None}
+    # A grille prediction can span the engine bay. Check all links to that
+    # component together, but preserve independent missing lamps and other parts.
+    grille_defects = {f.get("defect_id") or f["id"] for f in missing
+                      if f["assignment"]["name"] == "grille"}
+    regions = {f["id"]: unpack(snapshot["layers"][f["id"]]["damage"]) for f in missing
+               if f["assignment"]["part_id"] is None or (f.get("defect_id") or f["id"]) in grille_defects}
+    unknown = {f["id"]: regions[f["id"]] for f in missing if f["assignment"]["part_id"] is None}
     dents = [f for f in snapshot["local"]["findings"] if f["damage_type"] == "dent"
              and f["assignment"]["name"] == "hood"]
-    if not masks or not (unknown or dents):
+    if not masks or not (regions or dents):
         return rejected
     # Require a broad detection covering the hood and reaching the windshield.
     # A separate small missing component inside the engine bay must survive.
@@ -189,7 +203,7 @@ def visible_hood_conflicts(snapshot):
         panel = unpack(masks[hood["id"]])
         if raised_hood(panel, glass):
             rejected.update(f["id"] for f in dents if f["assignment"]["part_id"] == hood["id"])
-            rejected.update(fid for fid, region in unknown.items() if exposed_bay(region, panel))
+            rejected.update(fid for fid, region in regions.items() if exposed_bay(region, panel))
         for fid, region in unknown.items():
             if (region.mean() < .10 or region[panel].mean() < .80
                     or not any(region[g].mean() >= .25 for g in glass)):
@@ -199,3 +213,98 @@ def visible_hood_conflicts(snapshot):
                 if peer.sum() >= .50 * region.sum() and region[peer].mean() >= .90:
                     rejected.add(key)
     return rejected
+
+
+def vacancy_remainders(snapshot, hood_conflict):
+    """Keep full damage masks. Only Swin-L vacancies lose overlapping pixels."""
+    local, layers = snapshot["local"], snapshot["layers"]
+    evidence = {e["id"]: e for e in snapshot["evidence"]}
+    if not any(e["source_role"] == "swin" and e["native_class"] == "missing part"
+               for e in evidence.values()):
+        return {}
+    vacancies = {f["id"]: f for f in local["findings"] if f["damage_type"] == "missing part"}
+    occupied = np.zeros(tuple(reversed(snapshot["transform"]["working"])), dtype=bool)
+    for fid, layer in layers.items():
+        if fid not in vacancies:
+            occupied |= unpack(layer["damage"])
+
+    # Include the same eligible SAM geometry used by Model comparison, even
+    # when a later panel compatibility rule suppressed that damage link.
+    decisions = {}
+    for d in snapshot["disposition"]:
+        if (d.get("reason") or "").startswith(("Tiny isolated fragment", "Below scratch confidence")):
+            continue
+        decisions.setdefault(d["evidence_id"], []).append(d)
+    candidates = []
+    for eid, entries in decisions.items():
+        row = evidence.get(eid)
+        if not row or row["source_role"] not in {"damage_sam", "swin"}:
+            continue
+        labels, _ = ndimage.label(unpack(row["binary_mask"]), np.ones((3, 3), bool))
+        for d in entries:
+            component = labels == d["component_index"]
+            if row["native_class"] != "missing part":
+                if row["source_role"] == "damage_sam" or d["state"] == "linked":
+                    occupied |= component
+            elif row["source_role"] == "swin" and d.get("reason") == hood_conflict:
+                candidates.append((d, component))
+
+    # Preserve independent finding IDs even when two vacancies touch.
+    removed = {}
+    for fid in vacancies:
+        remainder = unpack(layers[fid]["damage"]) & ~occupied
+        if remainder.any():
+            layers[fid]["damage"] = pack(remainder)
+            occupied |= remainder
+        else:
+            removed[fid] = "Vacancy entirely covered by other damage"
+    if not candidates:
+        return removed
+
+    # A visible hood cannot be missing. Recover only broad proposals
+    # with independent panel support outside the hood, as mask-only rows.
+    hood, other = np.zeros_like(occupied), np.zeros_like(occupied)
+    panels, glass = [], []
+    for part in local["parts"]:
+        packed = snapshot.get("part_masks", {}).get(part["id"])
+        if packed:
+            mask = unpack(packed)
+            if part["name"] == "hood":
+                panels.append(mask)
+                hood |= mask
+            else:
+                other |= mask
+                if is_front_windshield(part["name"]):
+                    glass.append(mask)
+    # A raised hood sits above its bay. Other masks inside the bay cannot
+    # justify restoring it, even when the original links have been removed.
+    raised = [panel for panel in panels if raised_hood(panel, glass)]
+    outside = other & ~hood & ~occupied
+    candidates = [(d, mask) for d, mask in candidates if (mask & outside).any()
+                  and not any(exposed_bay(mask, panel) for panel in raised)
+                  and (mask & outside).sum() >= rules.minimum_part_share * (mask & ~occupied).sum()]
+    if not candidates:
+        return removed
+    # Group recovered proposals before subtraction so a cut cannot create
+    # multiple findings from one connected vacancy.
+    union = np.logical_or.reduce([mask for _, mask in candidates])
+    regions, count = ndimage.label(union, np.ones((3, 3), bool))
+    next_id = max((int(k[1:]) for k in layers if k.startswith("F") and k[1:].isdigit()), default=0)
+    for index in range(1, count + 1):
+        remainder = (regions == index) & ~occupied
+        if not remainder.any():
+            continue
+        refs = [d for d, mask in candidates if (remainder & mask).any()]
+        key = f"F{next_id + index}"
+        finding = dict(id=key, defect_id=key, damage_type="missing part", agreement="swin_only",
+                       assignment=dict(part_id=None, name=None, side="unknown", source="unassigned",
+                                       confidence="unknown", share=None),
+                       damage_confidence="medium", joint_id=None, review="proposed",
+                       evidence_ids=sorted({d["evidence_id"] for d in refs}),
+                       reason="Missing part mask only", ownership_state="uncertain_vehicle")
+        local["findings"].append(finding)
+        local["unassigned"].append(key)
+        layers[key] = dict(damage=pack(remainder), part=None, intersection=None)
+        for d in refs:
+            d.update(links=[key], state="linked", reason="Swin-L missing part after damage subtraction")
+    return removed

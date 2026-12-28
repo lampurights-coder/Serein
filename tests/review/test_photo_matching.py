@@ -550,3 +550,42 @@ def test_014524_needs_independent_bumper_outline_to_resolve():
         p["evidence_ids"] = [eid for eid in p["evidence_ids"] if eid != "parts_yolo-6"]
     snapshot, _ = read_snapshot(json.dumps(saved))
     assert {"F2", "F5", "F14"} <= set(snapshot["local"]["unassigned"])
+
+
+@pytest.mark.parametrize("entry", ["new_inspection", "reopened_inspection"])
+def test_026501_open_engine_bay_cannot_return_via_grille_or_recovery(entry):
+    from serein.matching.snapshot import read_report
+
+    case = json.loads(PHOTO_CASE.with_name("026501.json").read_text())
+    saved = case["saved"]
+    assert [f["assignment"]["name"] for f in saved["local"]["findings"]
+            if "swin-4" in f["evidence_ids"]] == ["grille", "grille"]
+    source = rebuild_inspection(case) if entry == "new_inspection" else saved
+    snapshot = read_snapshot(json.dumps(source))[0]
+    report = read_report(json.dumps(source))[0]
+    for result in (snapshot, report):
+        rows = result["local"]["findings"]
+        vacancies = [f for f in rows if f["damage_type"] == "missing part"]
+        assert [f["evidence_ids"] for f in vacancies] == [["swin-3"]]
+        assert result["layers"][vacancies[0]["id"]]["damage"]["box"] == [60, 308, 124, 79]
+        assert [m["finding_id"] for m in result["missing"]] == [vacancies[0]["id"]]
+        assert {f["id"] for f in rows} == set(result["layers"])
+        assert any(f["damage_type"] == "dent" and f["assignment"]["name"] == "front_fender" for f in rows)
+        assert all(not d["links"] for d in result["disposition"] if d["evidence_id"] == "swin-4")
+
+
+def test_026501_standalone_open_bay_with_grille_link_and_no_hood_control():
+    from serein.matching.missing import hood_report_items
+
+    case = json.loads(PHOTO_CASE.with_name("026501.json").read_text())
+    parts = [(p["source"], p["label"], p["score"], unpack(p["mask"])) for p in case["fused_parts"]]
+    e = next(e for e in case["saved"]["evidence"] if e["id"] == "swin-4")
+    x, y, w, h = e["bounding_box"]
+    crop = unpack(e["binary_mask"])[y:y+h, x:x+w]
+    row = dict(damage="missing part", parts=[dict(part="grille", fraction=.58)], box_xywh=[x, y, w, h])
+    assert not list(hood_report_items([(row, crop)], parts))
+    lamp = dict(row, parts=[dict(part="headlight", fraction=.58)])
+    assert len(list(hood_report_items([(lamp, crop)], parts))) == 1
+    for excluded in ("hood", "front windshield"):
+        remaining = [p for p in parts if p[1] != excluded]
+        assert len(list(hood_report_items([(row, crop)], remaining))) == 1

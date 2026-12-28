@@ -16,11 +16,19 @@ def row(area=40, count=20, dislocation=0):
                 points=dict(area=area, count=count, dislocation=dislocation))
 
 
+@pytest.mark.parametrize("score,action", [(44,"repair"), (45,"repair"), (46,"replace")])
+def test_replacement_cutoff(score, action):
+    parts = {"parts/P1.json": dict(label="rear bumper", segment=[[0,0,100]])}
+    marks = {"F1": dict(label="dent", part="parts/P1.json", segment=[[0,0,10]])}
+    data, _ = prepare(Image.new("RGB",(100,1)), parts, marks, full_area_percent=20)
+    result = decide(data, [row(area=25,count=score-25)])[0]
+    assert (result["total"], result["action"]) == (score, action)
+
+
 def test_union_and_cutoff():
     data=sample()
     assert data["targets"][0]["coverage_pct"]==50
-    assert decide(data,[row(count=0)])[0]["action"]=="repair"
-    assert decide(data,[row(count=1)])[0]["action"]=="replace"
+    assert decide(data,[row(count=0)])[0]["action"]=="replace"
     rec=decide(sample(damage="dislocation"),[row(60,30,10)])[0]
     assert rec["total"]==100
 
@@ -203,3 +211,97 @@ def test_legacy_duplicate_scores_require_reassessment(tmp_path):
     assert report["needs_rescore"]
     assert bumper["action"] == "review" and bumper["total"] is None
     assert json.loads(path.read_text()) == saved
+
+
+def vacancy_sample(with_dent=False):
+    parts = {f"parts/P{i}.json": dict(label=label, segment=[[10, start, end]])
+             for i, label, start, end in [(1, "front bumper", 5, 20), (2, "right headlight", 20, 30),
+                                           (3, "front wheel", 15, 25), (4, "front windshield", 20, 27),
+                                           (5, "rear bumper", 91, 99)]}
+    marks = {"F1": dict(label="missing part", part=None, segment=[[10, 17, 23]])}
+    if with_dent:
+        marks["F2"] = dict(label="dent", part="parts/P1.json", segment=[[10, 6, 9]])
+    return prepare(Image.new("RGB", (100, 80)), parts, marks)[0]
+
+
+def shifted(pid="P1", points=None):
+    return dict(id="F1", label="dislocation", dislocated_part_id=pid, points=points,
+                reason="The edge is pulled away from the adjoining panel.")
+
+
+def test_vacancy_uses_only_nearby_eligible_visible_parts_in_both_protocols():
+    from assess import request_body, chat_body
+
+    data = vacancy_sample()
+    assert set(data["targets"][0]["dislocation_candidates"]) == {"P1", "P2"}
+    body = request_body(data, [], route="openai")
+    schema = body["text"]["format"]["schema"]
+    props = schema["properties"]["rows"]["items"]["properties"]
+    assert props["dislocated_part_id"]["anyOf"][0]["enum"] == ["P1", "P2"]
+    assert chat_body(body)["response_format"]["json_schema"]["schema"] == schema
+
+
+def test_displaced_part_gets_its_archived_id_and_one_score(tmp_path):
+    calls = []
+    data = vacancy_sample()
+    answer = shifted(points=dict(area=5, dislocation=9, count=10))
+
+    def send(body, key, rid):
+        calls.append(rid)
+        return dict(status="completed", output=[dict(type="message", content=[
+            dict(type="output_text", text=json.dumps({"rows": [answer]}))])])
+
+    report = assess(tmp_path, "local/", data, [], "fake", send)
+    rec, = report["recommendations"]
+    assert (rec["id"], rec["label"], rec["findings"]) == ("P1", "front bumper", {"F1": "dislocation"})
+    assert rec["total"] == 24 and rec["action"] == "repair" and len(calls) == 1
+    assert data["targets"][0]["findings"] == {"F1": "missing part"}
+
+
+@pytest.mark.parametrize("pid", ["P3", "P4", "P5", "P99", "front bumper", None])
+def test_unsupported_displaced_part_stays_in_review(pid):
+    rec, = decide(vacancy_sample(), [shifted(pid)])
+    assert rec["label"] == "unknown" and rec["action"] == "review" and rec["id"] == "F1"
+
+
+def test_dislocation_joins_existing_panel_before_scoring():
+    data = vacancy_sample(True)
+    before = json.dumps(data)
+    main = dict(row(area=1, count=20, dislocation=8), label="front bumper")
+    rec, = decide(data, [main, shifted()])
+    assert rec["id"] == "P1" and rec["findings"] == {"F1":"dislocation", "F2":"dent"}
+    assert rec["damage_count"] == 2 and rec["affected_pixels"] == 3 and rec["total"] == 88
+    assert rec["dislocations_from_missing"]["F1"] == shifted()["reason"]
+    assert json.dumps(data) == before
+
+
+def test_dislocated_lamp_and_unclear_equipment():
+    data = vacancy_sample()
+    rec, = decide(data, [shifted("P2")])
+    assert rec["label"] == "right headlight" and rec["action"] == "replace" and rec["points"] is None
+    unknown = dict(id="F1", label="unknown", dislocated_part_id=None, points=None, reason="Rope occludes edge")
+    rec, = decide(data, [unknown])
+    assert rec["action"] == "review" and rec["findings"] == {"F1":"missing part"}
+    with pytest.raises(ValueError):
+        decide(data, [dict(unknown, dislocated_part_id="P1")])
+
+
+def test_two_standalone_marks_can_only_add_one_panel_score():
+    from copy import deepcopy
+
+    data = vacancy_sample()
+    other = deepcopy(data["targets"][0])
+    other.update(id="F3", findings={"F3": "missing part"})
+    data["targets"].append(other)
+    first = shifted(points=dict(area=4, dislocation=10, count=20))
+    rec, = decide(data, [dict(shifted(), id="F3"), first])
+    assert rec["id"] == "P1" and rec["total"] == 34
+    assert rec["findings"] == {"F1": "dislocation", "F3": "dislocation"}
+
+
+def test_normal_damage_keeps_existing_response_contract():
+    from assess import request_body
+
+    body = request_body(sample(), [], route="openai")
+    props = body["text"]["format"]["schema"]["properties"]["rows"]["items"]["properties"]
+    assert set(props) == {"id", "label", "points", "reason"}

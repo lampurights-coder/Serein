@@ -4,7 +4,7 @@ import numpy as np
 from scipy import ndimage
 from scipy.optimize import linear_sum_assignment
 
-from serein.matching.assignment import BUMPERS, DENT_CENTER_OWNER, DOOR_FAMILIES, assign
+from serein.matching.assignment import BUMPERS, DENT_EXCLUSIONS, DENT_CENTER_OWNER, DOOR_FAMILIES, assign
 from serein.matching.evidence import pack, unpack
 from serein.matching.parts import compatible_side, part_family
 
@@ -124,8 +124,19 @@ def build_findings(evidence, parts, *, threshold=rules.minimum_part_share, dupli
     dent_masks = dent_panels(physical_panels)
     # A missing-part mask can cover empty space beside a visible quarter panel.
     # Preserve its original ownership checks until the absent component is identified.
-    def masks_for(label):
+    compatible = [(p, m) for p, m in dent_masks if p["name"] not in DENT_EXCLUSIONS]
+    excluded = [m for p, m in dent_masks if p["name"] in DENT_EXCLUSIONS]
+
+    def masks_for(label, mask):
         if label.casefold() == "dent":
+            # A small lamp inside a wider body mask can win on centroid alone.
+            # Use the same candidates for model pairing and final ownership.
+            # Keep glass-only hits in the normal rejection path, never snap
+            # them to a nearby panel on the strength of a sliver.
+            area = np.count_nonzero(mask)
+            if (any(np.count_nonzero(mask & m) >= threshold * area for m in excluded)
+                    and any(np.count_nonzero(mask & m) > .5 * area for _, m in compatible)):
+                return compatible
             return dent_masks
         return part_masks if label.casefold() == "missing part" else physical_panels
 
@@ -168,7 +179,7 @@ def build_findings(evidence, parts, *, threshold=rules.minimum_part_share, dupli
                 )
             )
             continue
-        owners = assign(component, masks_for(row["native_class"]), threshold)
+        owners = assign(component, masks_for(row["native_class"], component), threshold)
         label = normalized(row["native_class"], [a[0] for a in owners if a[0]])
         components.append(
             dict(
@@ -200,7 +211,7 @@ def build_findings(evidence, parts, *, threshold=rules.minimum_part_share, dupli
             else ("sam_only" if row["source_role"] == "damage_sam" else "swin_only")
         )
         frame = (mask.shape[1], mask.shape[0])
-        owners = assign(mask, masks_for(row["label"]), threshold, damage_type=row["label"])
+        owners = assign(mask, masks_for(row["label"], mask), threshold, damage_type=row["label"])
         if (damage_threshold is not None and row["label"] == "scratch"
                 and all(m["score"] < damage_threshold for m in members)
                 and owners[0][3] != "seam_supported"):

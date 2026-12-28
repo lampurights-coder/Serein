@@ -11,7 +11,7 @@ from PIL import Image
 from scipy import ndimage
 
 from serein.matching.assignment import (
-    WHEEL_PARTS, WINDSHIELD_PARTS, BUMPERS, COMPETING_MASKS, BUMPER_OWNER, REAR_PANEL_FAMILIES, REAR_PANEL_EVIDENCE,
+    WHEEL_PARTS, WINDSHIELD_PARTS, DENT_EXCLUSIONS, BUMPERS, COMPETING_MASKS, BUMPER_OWNER, REAR_PANEL_FAMILIES, REAR_PANEL_EVIDENCE,
     FENDER_FAMILIES, FENDER_EVIDENCE,
 )
 from serein.matching.edges import seam_radius
@@ -21,7 +21,7 @@ from serein.matching.geometry import Transform
 from serein.matching.front_panels import FRONT_PANEL_REASON, duplicate_front_panels, repair_saved_front_panels
 from serein.matching.headlight_seams import WEAK_HEADLIGHT_LINK, weak_headlight_links
 from serein.matching.joints import proposals
-from serein.matching.missing import assessments, refine_bumper_gap, visible_hood_conflicts
+from serein.matching.missing import assessments, refine_bumper_gap, visible_hood_conflicts, vacancy_remainders
 
 from serein.matching.parts import fuse_links, part_family, is_front_windshield, agreement_family
 from serein.matching.rear_bumper_overlap import repair_rear_bumper_overlap
@@ -199,10 +199,44 @@ def repair_saved_bumpers(snapshot):
     return repaired
 
 
+def recover_suppressed_dents(snapshot):
+    """Replay only legacy dent components lost to the lamp/glass veto, in memory."""
+    pending = {(d["evidence_id"], d["component_index"]): d for d in snapshot["disposition"]
+               if d["state"] == "suppressed" and d.get("reason") == DENT_CONFLICT and not d["links"]}
+    masks = snapshot.get("part_masks", {})
+    if not pending or not masks:
+        return set()
+    local, layers = snapshot["local"], snapshot["layers"]
+    parts = [dict(p, mask=masks[p["id"]]) for p in local["parts"] if p["id"] in masks]
+    ids = {eid for eid, _ in pending}
+    evidence = [e for e in snapshot["evidence"] if e["id"] in ids and e["native_class"] == "dent"]
+    rows, rebuilt, decisions = build_findings(evidence, parts)
+    restored = set()
+    for row in rows:
+        key, owner = row["id"], row["assignment"]
+        if (not owner["name"] or incompatible_dent(row) or (owner["share"] or 0) <= .5
+                or row["ownership_state"] != "direct"):
+            continue
+        sources = [(d["evidence_id"], d["component_index"]) for d in decisions if key in d["links"]]
+        if not sources or not all(source in pending for source in sources):
+            continue
+        # Keep existing finding IDs and the IDs allocated by vacancy replay stable.
+        fid = key + "-dent-" + owner["part_id"]
+        row.update(id=fid, defect_id="recovered-" + row["defect_id"])
+        layers[fid] = rebuilt[key]
+        local["findings"].append(row)
+        for source in sources:
+            pending[source].update(state="linked", links=[fid], reason="Recovered dent on visible panel")
+        restored.add(fid)
+    return restored
+
+
 def read_snapshot(snapshot_json):
     snapshot = json.loads(snapshot_json)
+    restored = recover_suppressed_dents(snapshot) if snapshot.get("matching_version", 0) < 38 else set()
     suppress_dots(snapshot)
     changed = set() if snapshot.get("matching_version", 0) >= 3 else repair_saved_doors(snapshot)
+    changed.update(restored)
     changed.update(repair_saved_bumpers(snapshot))
     if snapshot.get("matching_version", 0) < 5:
         changed.update(repair_saved_trunk(snapshot))
@@ -256,11 +290,7 @@ UNPAINTED_PARTS = WHEEL_PARTS | WINDSHIELD_PARTS | {
 }
 
 
-# Reject the link only. Other panels can share the same dent evidence.
-DENT_EXCLUSIONS = WINDSHIELD_PARTS | {
-    "headlight", "headlamp", "head_light", "head_lamp",
-    "front_windshield_glass", "rear_windshield_glass", "back_windshield_glass",
-}
+DENT_CONFLICT = "Dent on a headlight or windshield is a false positive"
 
 
 def incompatible_dent(finding):
@@ -277,6 +307,7 @@ def paint_damage_on_unpainted_part(finding):
     )
 
 
+HOOD_CONFLICT = "Visible hood contradicts missing hood or open engine bay detection"
 OUTSIDE_VEHICLE = "Damage has zero overlap with the detected vehicle area"
 
 
@@ -454,11 +485,21 @@ def filter_incompatible_parts(snapshot, parts=None, *, obsolete_links=()):
         vehicle = vehicle_coverage(outlines)
 
     removed = dict(obsolete_links)
+    # Reject the whole vacancy before stripping owner IDs. A second link
+    # to the same component must not bring the identical mask back.
+    bumpers = {p["id"] for p in parts if p["name"] in BUMPERS and outlines.get(p["id"])}
+    bumper_defects = {
+        f.get("defect_id") or f["id"] for f in local["findings"]
+        if f["damage_type"] == "missing part" and f["assignment"]["part_id"] in bumpers
+        and f["assignment"]["name"] in BUMPERS
+    }
     hood_conflicts = visible_hood_conflicts(snapshot)
     for f in local["findings"]:
-        if f["id"] in hood_conflicts:
+        if f["damage_type"] == "missing part" and (f.get("defect_id") or f["id"]) in bumper_defects:
+            removed[f["id"]] = "Visible bumper contradicts missing bumper"
+        elif f["id"] in hood_conflicts:
             removed[f["id"]] = ("Dent on raised hood" if f["damage_type"] == "dent"
-                                else "Visible hood contradicts missing hood or open engine bay detection")
+                                else HOOD_CONFLICT)
     removed.update(dict.fromkeys(weak_headlight_links(snapshot, parts), WEAK_HEADLIGHT_LINK))
     for finding in local["findings"]:
         fid, damage_type = finding["id"], finding["damage_type"]
@@ -482,7 +523,7 @@ def filter_incompatible_parts(snapshot, parts=None, *, obsolete_links=()):
             removed[fid] = "Windshield dislocation requires direct evidence on the windshield"
             continue
         if incompatible_dent(finding):
-            removed[fid] = "Dent on a headlight or windshield is a false positive"
+            removed[fid] = DENT_CONFLICT
             continue
         if unsupported_windshield(finding):
             removed[fid] = "Front windshield damage requires SAM and Swin-L agreement"
@@ -556,7 +597,10 @@ def read_report(snapshot_json):
         if f.get("agreement") != "both" and agreement_family(f["assignment"]["name"])
     }
     remove_links(snapshot, removed)
-    return snapshot, changed - removed.keys()
+    rejected = vacancy_remainders(snapshot, HOOD_CONFLICT)
+    remove_links(snapshot, rejected)
+    snapshot["missing"] = assessments(snapshot["local"]["findings"], snapshot["layers"])
+    return snapshot, changed & snapshot["layers"].keys()
 
 
 def remove_links(snapshot, removed):

@@ -1,0 +1,7 @@
+# Damage source comparison
+Add a SAM and Swin-L comparison view to the Serein inspection page. On the inspection's upright image draw shared pixels pink and the Swin-L remainder cyan, leaving SAM-only regions clear. Report part and damage labels using the existing matching and grouping rules. A pixel overlap does not require equal damage labels. Keep source masks that pass confidence and component checks available in this view even if the production report later suppresses them. This includes missing-part proposals for an open hood or trunk.
+
+The view uses saved evidence from fresh and reopened inspections. It produces a PNG without triggering inference or VLM calls. The diagnostic PNG retains the raw comparison even where assignment rules reject a finding. Missing model evidence and ambiguous part labels have explicit fallbacks. A photo without any qualifying Swin-L masks shows the upright photo with an empty legend.
+
+## Main report correction
+Use the same spatial split for the default local findings, individual and grouped masks, panel views and new archives. SAM may contribute only pixels covered by Swin-L. Keep the Swin-L remainder after subtracting shared pixels even for different classes. Keep existing compatibility checks, including no dent on glass or headlights. A broad Swin-L vacancy extending beyond a visible hood onto another panel can show as a mask-only proposal. Do not infer that the hood is missing. Historical evidence and objects stay intact.

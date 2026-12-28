@@ -17,7 +17,7 @@ LAN_PAGES = {
 LAN_PREDICTIONS = {"/test-image", "/car-part", "/car-damage", "/merge-car-damage-part", "/v3/inspections"}
 LAN_INSPECTION = re.compile(
     r"/v3/inspections/[a-f0-9]{32}"
-    r"(?:/(?:archive(?:/metadata)?|baseline|original|groups|pick|panels/[^/]+/(?:tiles|damage)|findings/[^/]+/image))?"
+    r"(?:/(?:archive(?:/metadata)?|baseline|original|groups|pick|model-comparison|panels/[^/]+/(?:tiles|damage)|findings/[^/]+/image))?"
 )
 
 

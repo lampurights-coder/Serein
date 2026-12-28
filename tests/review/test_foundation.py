@@ -267,3 +267,58 @@ def test_report_fog_lights_require_two_models_bumper_does_not():
             snapshot, _ = build(Image.new("RGB", SHAPE[::-1]), capture, jpeg(), 0)
             report, _ = read_report(json.dumps(snapshot))
             assert bool(report["local"]["findings"]) == (len(roles) == 2 or name in ("front bumper", "rear windshield"))
+
+
+def test_dent_competing_with_headlight_survives_fresh_and_legacy():
+    import json
+    from serein.matching import snapshot as matching
+    from serein.matching.evidence import unpack
+
+    image = Image.new("RGB", SHAPE[::-1])
+    parts = [("SAM", "front fender", .95, rectangle(2, 3, 76, 50)),
+             ("SAM", "right headlight", .95, rectangle(53, 17, 24, 24))]
+    mark = rectangle(52, 18, 24, 21)
+    item = (dict(damage="dent", score=.96, box_xywh=[0, 0, *image.size]), mark)
+    capture = ({"parts_sam": parts}, parts, {"swin": [item], "damage_sam": [item]})
+    fresh, _ = build(image, capture, jpeg(), 0)
+    saved = json.loads(json.dumps(fresh))
+    saved["matching_version"] = 37
+    matching.remove_links(saved, {f["id"]: matching.DENT_CONFLICT for f in saved["local"]["findings"]})
+    for snap in (fresh, saved):
+        report, _ = matching.read_report(json.dumps(snap))
+        finding, = report["local"]["findings"]
+        assert finding["assignment"]["name"] == "front_fender"
+        assert finding["agreement"] == "both"
+        assert report["evidence"] == fresh["evidence"]
+        assert (unpack(report["layers"][finding["id"]]["intersection"]) == mark).all()
+        assert all(d["links"] == [finding["id"]] for d in report["disposition"]
+                   if d["evidence_id"] in finding["evidence_ids"])
+
+
+def test_visible_bumpers_reject_missing_links_only(monkeypatch):
+    import json
+    from serein.matching import snapshot as matching
+
+    image = Image.new("RGB", SHAPE[::-1])
+    for name in ("front bumper", "rear bumper"):
+        parts = [("SAM", name, .95, rectangle(1, 1, 48, 60)),
+                 ("SAM", "front fender", .94, rectangle(49, 1, 45, 60))]
+        def mark(kind, x, y):
+            return (dict(damage=kind, score=.9, box_xywh=[0, 0, *image.size]), rectangle(x, y, 20, 12))
+        capture = ({"parts_sam": parts}, parts, {"swin": [
+            mark("missing part", 4, 4), mark("missing part", 39, 20),
+            mark("missing part", 65, 4), mark("dent", 4, 40)]})
+        with monkeypatch.context() as legacy:
+            legacy.setattr(matching, "filter_incompatible_parts", lambda *a, **kw: None)
+            saved, _ = build(image, capture, jpeg(), 0)
+        saved["matching_version"] = 37
+        fresh, _ = build(image, capture, jpeg(), 0)
+        for snap in (fresh, saved):
+            report, _ = matching.read_report(json.dumps(snap))
+            assert len(report["missing"]) == 1
+            vacancy = report["missing"][0]["finding_id"]
+            assert report["layers"][vacancy]["damage"]["box"] == [65, 4, 20, 12]
+            assert any(f["damage_type"] == "dent" and f["assignment"]["name"] == name.replace(" ", "_")
+                       for f in report["local"]["findings"])
+            assert sum(d["reason"] == "Visible bumper contradicts missing bumper"
+                       for d in report["disposition"]) == 2
