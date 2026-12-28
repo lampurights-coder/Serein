@@ -4,19 +4,38 @@
 *{box-sizing:border-box}body{margin:0;background:#f3f6f8;color:#102c3c;font:15px/1.5 system-ui,sans-serif}main,header>div{width:min(1260px,95%);margin:auto}header{background:#102e3e;color:white}header>div,.bar,nav,.line{display:flex;align-items:center;gap:12px}header>div{height:66px}header strong{font-size:24px;letter-spacing:-1px}header span{border-left:1px solid #56808b;padding-left:14px;color:#c2d9e2}small{color:#526978;font-size:13px}header small{margin-left:auto;color:#8fe0d3}.bar,article,aside{background:white;border:1px solid #d8e1e6;border-radius:16px;padding:18px}.bar{margin:22px 0;flex-wrap:wrap}input,button,select{font:inherit;border:1px solid #cad8e1;color:inherit;background:white;padding:10px 13px;border-radius:9px}select{flex:1;min-width:220px;max-width:100%}button{cursor:pointer;font-weight:600}button:hover,button.on{border-color:#008375;background:#ebf9f6}button:disabled{opacity:.54;cursor:default}section{display:grid;grid-template-columns:1.65fr 1fr;gap:18px;align-items:start}h2{font-size:19px;margin:0}nav{flex-wrap:wrap;margin:12px 0}nav button{font-size:14px}canvas{width:100%;display:block;background:#eef3f6;border-radius:10px}#run{background:#007768;color:white;border:0}#notice{margin:0 0 14px;color:#086b61}#rows button{display:block;text-align:left;width:100%;margin-top:9px;padding:11px;font-weight:500}#rows small{display:block;margin-top:4px}b{margin-left:auto;color:#066b62;font-size:13px;text-transform:uppercase}b.replace{color:#bc371d}#reason{background:#eff5f7;border-radius:9px;padding:14px;margin-top:14px;white-space:pre-line}#reason:empty{display:none}.line{justify-content:space-between}#caption{margin-top:10px;display:block}aside small{display:block}footer{padding:18px 0}details{margin-top:16px}summary{cursor:pointer}pre{white-space:pre-wrap;font-size:12px;max-height:260px;overflow:auto} @media(max-width:850px){section{grid-template-columns:1fr}input{width:100%}header small{display:none}}
 </style>
 <header><div><strong>Serein</strong><span>Damage assessment</span><small>MinIO &nbsp; / &nbsp; Saved inspections</small></div></header>
-<main><div class="bar"><input type=search id="search" placeholder="Find photo or ID" aria-label="Find photo"><select id="pick" aria-label="Inspection"></select><button id="refresh">Refresh</button><button id="run" disabled>Run Luna</button></div>
+<main><div class="bar"><input type=search id="search" placeholder="Find photo or ID" aria-label="Find photo"><select id="pick" aria-label="Inspection"></select><button id="refresh">Refresh</button><button id="run" disabled>Run assessment</button></div>
+<nav aria-label="Luna options"><label>Provider <select id="provider"><option value="avalai">AvalAI / Gemini 2.5 Flash-Lite</option><option value="gapgpt">GapGPT (low)</option><option value="openai">OpenAI (low)</option></select></label><label>Max output tokens <input id="tokens" type="number" min="1" max="128000" step="1" inputmode="numeric" style="width:145px"></label><label>Full area score at (%) <input id="cutoff" type="number" min="0.01" max="100" step="0.01" required style="width:100px"></label><button id="default-cutoff">Use default</button></nav>
 <p id="notice" role=status>Loading saved inspections...</p>
 <section><article><div class=line><h2 id="name">Inspection</h2><small id="date"></small></div>
-<nav><button id="original">Original</button><button id="damage" disabled>Damage</button><button id="part" disabled>Part</button><button id="overlay">Luna preview</button></nav>
+<nav><button id="original">Original</button><button id="damage" disabled>Damage</button><button id="part" disabled>Part</button><button id="overlay">Model preview</button></nav>
 <canvas id="photo"></canvas><small id="caption"></small>
-<details><summary>Evidence sent to Luna</summary><pre id="json"></pre></details></article>
+<details><summary>How scoring works</summary>
+<p>Coverage is the percentage of the visible panel covered by the combined damage masks. Shared pixels count once. The count shown is the number of saved masks. The model groups overlapping detections when they depict the same defect.</p>
+<p>At or above the configured coverage threshold, area scores 60 points. Below the threshold the model chooses 0 to 60 using the photo and coverage. It can award up to 10 points for listed, visible dislocation and up to 30 points for distinct defects, guided by 10 points each.</p>
+<p>Above 60 total suggests replacement. A total of 60 or less suggests repair. Damaged lamps and windshields go straight to replacement. For a missing part, the model first identifies the component from supported labels or flags it for review.</p></details>
+<details><summary>Evidence sent to the model</summary><pre id="json"></pre></details></article>
 <aside><div class=line><h2>Findings</h2><small id="status"></small></div>
 <small>Select a row to see its damage mask.</small><div id="rows"></div><div id="reason"></div></aside></section>
-<footer><small>At least 12.5% visible damage earns all 60 area points. Area 60 + dislocation 10 + damage count 30. Above 60 suggests replacement. Lamps and windshields bypass scoring. Review recommendations before use.</small></footer>
+<footer><small>Area 60 + dislocation 10 + damage count 30. Above 60 suggests replacement. Lamps and windshields bypass scoring. Review recommendations before use.</small></footer>
 </main>
 <script>
 const el=id=>document.getElementById(id), ctx=el('photo').getContext('2d');
 let list=[],current,images=[],version=0,busy=false,selection=null;
+const retryable=new Set(['Validation failed','Incomplete','Interrupted']);
+const labels={avalai:'AvalAI / Gemini 2.5 Flash-Lite',gapgpt:'GapGPT',openai:'OpenAI'};
+const cutoffKey="serein-full-area-percent";
+const tokensKey=()=> 'serein-token-limit-'+el('provider').value;
+function setBudget(){
+ const preset=960;
+ const count=current?.data.targets.length||1;
+ el('tokens').value=localStorage.getItem(tokensKey())||Math.min(4800,preset+140*count);
+}
+el('provider').onchange=()=>{localStorage.setItem('serein-provider',el('provider').value);setBudget();if(current)render()};
+el('tokens').onchange=()=>{if(el('tokens').checkValidity()&&el('tokens').value)localStorage.setItem(tokensKey(),el('tokens').value)};
+el('provider').value=localStorage.getItem('serein-provider')||'avalai';
+if(!el('provider').value)el('provider').value='avalai';
+setBudget();
 async function api(url,options){const r=await fetch(url,options);if(!r.ok){let x=await r.json().catch(()=>({}));throw Error(x.detail||'Could not load inspection. Refresh and try again.')}return r.json()}
 function clear(){current=null;images=[];selection=null;el('photo').width=0;el('rows').replaceChildren();for(let k of ['reason','caption','status','json','date','name'])el(k).textContent='';for(let k of ['run','overlay','original','damage','part'])el(k).disabled=true}
 function choices(preferred){
@@ -30,10 +49,11 @@ async function load(){
  const v=++version,id=el('pick').value;clear();
  if(!id){el('notice').textContent='No matching inspections.';return}
  const rec=list.find(r=>r.id===id);el('notice').textContent='Loading photo and masks...';
- try{const data=await api('/preview/'+id),pics=data.images.map(url=>{let im=new Image();im.src=url;return im});await Promise.all(pics.map(im=>im.decode()));if(v!==version)return;
- current=data;images=pics;history.replaceState(null,'','#'+id);el('name').textContent=rec.name;el('date').textContent=rec.day;el('json').textContent=JSON.stringify(data.data,null,2);
+ try{const cutoff=localStorage.getItem(cutoffKey);
+ const data=await api('/preview/'+id+(cutoff?'?full_area_percent='+encodeURIComponent(cutoff):'')),pics=data.images.map(url=>{let im=new Image();im.src=url;return im});await Promise.all(pics.map(im=>im.decode()));if(v!==version)return;
+ current=data;images=pics;el("cutoff").value=data.data.full_area_percent;history.replaceState(null,'','#'+id);el('name').textContent=rec.name;el('date').textContent=rec.day;el('json').textContent=JSON.stringify(data.data,null,2);
  el('photo').width=pics[0].width;el('photo').height=pics[0].height;el('original').disabled=el('overlay').disabled=false;
- render();draw('original')
+ setBudget();render();draw('original')
  }catch(e){if(v===version)el('notice').textContent=e.message}
 }
 function draw(mode){
@@ -59,33 +79,53 @@ function draw(mode){
   caption.textContent=showingPart?'Part mask / '+row.label:'Selected damage / '+row.label+' / '+ids.join(', ');
  }
  const p=row.points;
- el('reason').textContent=[p?'Area '+p.area+' + Dislocation '+p.dislocation+' + Count '+p.count+' = '+row.total+'/100':'',row.full_area_points && p ? "Full area score for damage covering at least 1/8 of this part." : "",row.reason].filter(Boolean).join('\n')
+ el('reason').textContent=[p?'Area '+p.area+' + Dislocation '+p.dislocation+' + Count '+p.count+' = '+row.total+'/100':'',row.full_area_points && p ? "Full area score applied by the assessment rule." : "",row.reason].filter(Boolean).join('\n')
 }
 function render(){
  const {data,report,status}=current,paid=data.targets.length>0;
  el('status').textContent=status;el('rows').replaceChildren();
- el('run').disabled=status!=='Ready'||!paid||busy;
- el('run').textContent=status==='Saved'?'Saved report':status==='Requested'?'Already requested':paid?'Run Luna':'Local result';
- el('notice').textContent=status==='Saved'?'Saved assessment loaded. No new call.':status==='Requested'?'A call was already submitted. No validated report yet. Refresh to check.':paid?'Preview is free. Run Luna sends both images and evidence in one paid call.':'No Luna call needed.';
+ el('run').disabled=status==='Running'||busy;
+ el('run').textContent=status==='Saved'?'Run again':retryable.has(status)?'Retry assessment':status!=='Ready'?status:paid?'Run assessment':'Local result';
+ el('notice').textContent=status==='Saved'?(report?.needs_rescore?'An older report scored the same bumper multiple times. Run again for a combined score.':'Saved scores reflect the rules at the time of the call.'):status==='Running'?'The model is processing this inspection. Refresh to check.':status==='Validation failed'?'The model replied, but the result did not pass validation.':status==='Incomplete'?'The provider returned an incomplete result.':status==='Interrupted'?'The request ended without a saved response.':paid?'Preview is free. Run assessment sends one paid request via '+labels[el('provider').value]+'.':'No Luna call needed.';
  let rows=report?.recommendations||[...data.automatic.map(t=>({...t,action:'replace',reason:'Automatic lamp or windshield rule'})),...data.targets];
  rows=[...rows,...data.unresolved.map(t=>({...t,label:'Unassigned',action:'review',findings:{[t.id]:t.label}}))];
  if(!rows.length)el('rows').textContent='No damage recorded.';
  for(let row of rows){
  let b=document.createElement('button');b.innerHTML='<div class=line><span></span><b></b></div><small></small>';
  b.querySelector('span').textContent=row.id+' / '+row.label;
- let act=b.querySelector('b');act.textContent=(row.total!=null?row.total+' / ':'')+(row.action||'Pending');if(row.action==='replace')act.className='replace';
- b.querySelector('small').textContent=[...new Set(Object.values(row.findings))].join(', ')+(row.coverage_pct!=null?' | '+row.coverage_pct+'% coverage':'');
+ let act=b.querySelector('b');act.textContent=(row.total!=null?row.total+' / ':'')+(row.action||(status==='Running'?'Pending':status==='Ready'?'Unscored':'No score'));if(row.action==='replace')act.className='replace';
+ const evidence=[...data.targets,...data.automatic].find(item=>item.id===row.id)||row;
+ const count=evidence.damage_count??Object.keys(row.findings).length;
+ const measures=[count+(count===1?' damage mask':' damage masks')];
+ if(evidence.coverage_pct!=null)measures.push(evidence.coverage_pct+'% coverage');
+ if(evidence.affected_pixels!=null)measures.push(evidence.affected_pixels+' / '+evidence.visible_pixels+' px');
+ if(!report&&evidence.full_area_points&&!row.action)measures.push('60 area points');
+ b.querySelector('small').textContent=[...new Set(Object.values(row.findings))].join(', ')+' | '+measures.join(' | ');
  b.onclick=()=>{selection={row,button:b};draw('damage')};el('rows').append(b)
  }
 }
 el('run').onclick=async()=>{
- if(!current||busy||!confirm('Send this photo, its overlay and findings to OpenAI for one paid Luna call?'))return;
- const id=el('pick').value;busy=true;for(let k of ['pick','refresh','search','run'])el(k).disabled=true;
- el('notice').textContent='Luna is assessing this inspection...';
- try{current.report=await api('/assess/'+id,{method:'POST',headers:{'X-Preview':current.token}});current.status='Saved';el('pick').selectedOptions[0].textContent=el('pick').selectedOptions[0].textContent.replace(' / Ready / ',' / Saved / ');list.find(r=>r.id===id).status='Saved';selection=null;render();draw('original')}
- catch(e){el('notice').textContent=e.message+' Refresh to check status.'}
- finally{busy=false;for(let k of ['pick','refresh','search'])el(k).disabled=false}
+ if(!current||busy)return;
+ const provider=el('provider').value,max_output_tokens=el('tokens').valueAsNumber;
+ if(!el('tokens').reportValidity()||!Number.isInteger(max_output_tokens))return;
+ const full_area_percent=current.data.full_area_percent;
+ if(el('cutoff').valueAsNumber!==full_area_percent)return;
+ const retry=current.status==='Saved'||retryable.has(current.status);
+ if(current.data.targets.length && !confirm((retry?'Send a new paid request via ':'Send one paid request via ')+labels[provider]+' with up to '+max_output_tokens+' output tokens?'))return;
+ const id=el('pick').value;busy=true;for(let k of ['pick','refresh','search','run','provider','tokens','cutoff','default-cutoff'])el(k).disabled=true;
+ const start=performance.now();
+ const showTime=()=>{el('notice').textContent='Waiting for '+labels[provider]+' / '+Math.floor((performance.now()-start)/1000)+' s'};
+ showTime();
+ const timer=setInterval(showTime,1000);
+ try{current.report=await api('/assess/'+id,{method:'POST',headers:{'X-Preview':current.token,'Content-Type':'application/json'},body:JSON.stringify({provider,max_output_tokens,retry,full_area_percent})});current.status='Saved';const record=list.find(r=>r.id===id);record.status='Saved';el('pick').selectedOptions[0].textContent=record.name+' / '+record.day+' / Saved / '+id.slice(0,6);selection=null;render();draw('original')}
+ catch(e){busy=false; await load();el('notice').textContent=e.message+' '+el('notice').textContent}
+ finally{clearInterval(timer);busy=false;for(let k of ['pick','refresh','search','provider','tokens','cutoff','default-cutoff'])el(k).disabled=false}
 };
 el('original').onclick=()=>draw('original');el('overlay').onclick=()=>draw('overlay');el('damage').onclick=()=>draw('damage');el('part').onclick=()=>draw('part');el('pick').onchange=load;el('refresh').onclick=refresh;
+el('cutoff').onchange=()=>{
+ if(!el('cutoff').reportValidity())return;
+ localStorage.setItem(cutoffKey,el('cutoff').value);load()
+};
+el('default-cutoff').onclick=()=>{localStorage.removeItem(cutoffKey);load()};
 el('search').oninput=()=>choices(el('pick').value);refresh()
 </script></html>

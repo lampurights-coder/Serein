@@ -1,6 +1,7 @@
 !.gitignore
 !prompt.txt
 !README.md
+!assessment_config.json
 __pycache__/
 .pytest_cache/
 state/
