@@ -515,3 +515,38 @@ def test_missing_mask_only_preserves_damage_and_no_panel_reference():
     assert report["layers"][fid]["intersection"] is report["layers"][fid]["part"] is None
     assert fid in report["local"]["unassigned"]
     assert all(m["expected_part"] is None for m in report["missing"])
+
+
+@pytest.mark.parametrize("entry", ["new_inspection", "reopened_inspection"])
+def test_014524_distinguishes_quarter_panel_from_broad_bumper(entry):
+    from serein.rendering.groups import display_groups
+
+    case = json.loads(PHOTO_CASE.with_name("014524.json").read_text())
+    saved = case["saved"]
+    snapshot = rebuild_inspection(case) if entry == "new_inspection" else read_snapshot(json.dumps(saved))[0]
+    findings = {f["id"]: f for f in snapshot["local"]["findings"]}
+    expected = {"F2": "rear_quarter_panel", "F2-P2": "rear_door", "F2-P9": "rear_bumper",
+                "F5": "rear_quarter_panel", "F5-P2": "rear_door", "F14": "rear_quarter_panel"}
+    layers = snapshot["layers"]
+    for fid, owner in expected.items():
+        f = findings[fid]
+        assert f["assignment"]["name"] == owner
+        region = unpack(layers[fid]["damage"])
+        panel = unpack(layers[fid]["part"])
+        assert np.array_equal(unpack(layers[fid]["intersection"]), region & panel)
+        assert f["assignment"]["share"] == pytest.approx(float(panel[region].mean()))
+    assert findings["F15"]["assignment"]["name"] is None
+    groups = display_groups(list(findings.values()), layers)
+    quarter_dents = [g for g in groups if g[0]["damage_type"] == "dent"
+                     and g[0]["assignment"]["name"] == "rear_quarter_panel"]
+    assert len(quarter_dents) == 2
+    assert "F2" in {f["id"] for f in quarter_dents[0]}
+
+
+def test_014524_needs_independent_bumper_outline_to_resolve():
+    case = json.loads(PHOTO_CASE.with_name("014524.json").read_text())
+    saved = case["saved"]
+    for p in saved["local"]["parts"]:
+        p["evidence_ids"] = [eid for eid in p["evidence_ids"] if eid != "parts_yolo-6"]
+    snapshot, _ = read_snapshot(json.dumps(saved))
+    assert {"F2", "F5", "F14"} <= set(snapshot["local"]["unassigned"])

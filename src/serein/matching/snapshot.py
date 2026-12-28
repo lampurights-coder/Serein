@@ -24,6 +24,7 @@ from serein.matching.joints import proposals
 from serein.matching.missing import assessments, refine_bumper_gap, visible_hood_conflicts
 
 from serein.matching.parts import fuse_links, part_family, is_front_windshield, agreement_family
+from serein.matching.rear_bumper_overlap import repair_rear_bumper_overlap
 from serein.matching.rear_quarter import REAR_QUARTER_REASON, duplicate_fenders, repair_saved_quarter_panel
 
 
@@ -102,6 +103,7 @@ def build(image, capture, original, angle, family=None, damage_threshold=None):
     resolve_bumper_cracks(snapshot)
     filter_incompatible_parts(snapshot, parts)
     normalize_parts(snapshot)
+    repair_rear_bumper_overlap(snapshot)
     return snapshot, upright.getvalue()
 
 
@@ -222,6 +224,7 @@ def read_snapshot(snapshot_json):
     changed.update(resolve_bumper_cracks(snapshot))
     filter_incompatible_parts(snapshot, obsolete_links=obsolete_links)
     changed.update(normalize_parts(snapshot))
+    changed.update(repair_rear_bumper_overlap(snapshot))
     changed.update(mask_only_vacancies(snapshot))
     return snapshot, changed & snapshot["layers"].keys()
 
