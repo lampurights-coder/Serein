@@ -9,7 +9,7 @@
 </style>
 <header><div><strong>Serein</strong><span>Damage assessment</span><small>MinIO &nbsp; / &nbsp; Saved inspections</small></div></header>
 <main><div class="bar"><input type=search id="search" placeholder="Find photo or ID" aria-label="Find photo"><select id="pick" aria-label="Inspection"></select><button id="refresh">Refresh</button><button id="run" disabled>Run assessment</button></div>
-<nav aria-label="Luna options"><label>Provider <select id="provider"><option value="avalai">AvalAI / Gemini 2.5 Flash-Lite</option><option value="gapgpt">GapGPT (medium)</option><option value="openai">OpenAI (medium)</option></select></label><label>Max output tokens <input id="tokens" type="number" min="1" max="128000" step="1" inputmode="numeric" style="width:145px"></label><label>Full area score at (%) <input id="cutoff" type="number" min="0.01" max="100" step="0.01" required style="width:100px"></label><button id="default-cutoff">Use default</button></nav>
+<nav aria-label="Luna options"><label>Provider <select id="provider"><option value="avalai">AvalAI / Gemini 2.5 Flash-Lite</option><option value="gapgpt">GapGPT (medium)</option><option value="openai">OpenAI (medium)</option></select></label><label>Max output tokens <input id="tokens" type="number" required min="1" max="128000" step="1" inputmode="numeric" style="width:145px"></label><label>Full area score at (%) <input id="cutoff" type="number" min="0.01" max="100" step="0.01" required style="width:100px"></label><button id="default-cutoff">Use default</button></nav>
 <p id="notice" role=status>Loading saved inspections...</p>
 <details id="failures" hidden style="margin-bottom:16px;background:white;padding:12px;border:1px solid #c6d7df;border-radius:10px">
 <summary style="cursor:pointer;font-weight:600">Assessment diagnostics</summary>
@@ -204,11 +204,14 @@ function diagnostics(){
   list.append(entry)
  }
 }
+function syncRunButton(){
+ el('run').disabled=busy||!current||current.status==='Running';
+}
 function render(){
  diagnostics();
  const {data,report,status}=current,paid=Boolean(data.targets.length||data.automatic.length||data.provisional||data.conflicts);
  el('status').textContent=status;el('rows').replaceChildren();
- el('run').disabled=status==='Running'||busy;
+ syncRunButton();
  el('run').textContent=status==='Sync pending'?'Resume MinIO sync':status==='Saved'?'Run again':retryable.has(status)?'Retry assessment':status!=='Ready'?status:paid?'Run assessment':'Local result';
  el('notice').textContent=status==='Saved'?(report?.needs_rescore?'An older report scored the same bumper multiple times. Run again for a combined score.':'Saved scores reflect the rules at the time of the call.'):status==='Running'?'The model is processing this inspection. Refresh to check.':status==='Validation failed'?'The model replied, but the result did not pass validation.':status==='Incomplete'?'The provider returned an incomplete result.':status==='Interrupted'?'The request ended without a saved response.':paid?'Preview is free. Run assessment sends one paid request via '+labels[el('provider').value]+'.':'No Luna call needed.';
  if(status==='Sync pending')el('notice').textContent='Resume saving the validated result. No paid call.';
@@ -217,6 +220,10 @@ function render(){
   el('notice').textContent=(report?'Saved scores. Run again to review conflicting parts. ':'Review conflicting parts before scoring. ')+data.conflicts.map(c=>c.ids.map(id=>id+' '+data.visible_parts[id]).join(' or ')).join(' / ');
  if(stale)el('notice').textContent='Provisional assignments added since the saved report. Showing current masks. Run again to score them.';
  if(report?.fallback)el('notice').textContent='Local scores ('+report.fallback+'). '+(Object.keys(current.visual_reviews||{}).length?'Missing components have a separate visual review.':'No automatic retry.');
+ if(status==='Saved'&&report?.fallback==='token_limit'){
+  const limit=report.receipt?.max_output_tokens;
+  el('notice').textContent='Showing local scores. The model reached its output limit'+(limit?' ('+limit+' tokens)':'')+'. You can raise Max output tokens and select Run again.';
+ }
  const review=!stale&&report?.photo_review, hint=review?.view_hint||data.context?.view_hint;
  const views=[];
  if(hint&&hint!=='unknown')views.push('Detected view '+hint);
@@ -279,9 +286,31 @@ el('run').onclick=async()=>{
  const showTime=()=>{el('notice').textContent='Waiting for '+labels[provider]+' / '+Math.floor((performance.now()-start)/1000)+' s'};
  showTime();
  const timer=setInterval(showTime,1000);
- try{current.report=await api('/assess/'+id,{method:'POST',headers:{'X-Preview':current.token,'Content-Type':'application/json'},body:JSON.stringify({provider,max_output_tokens,retry,full_area_percent})});if(current.report.moves?.length||current.report?.merges?.length||current.report?.recommendations.some(r=>r.missing_parts)){busy=false;await load();return}current.status='Saved';const record=list.find(r=>r.id===id);record.status='Saved';el('pick').selectedOptions[0].textContent=record.name+' / '+record.day+' / Saved / '+id.slice(0,6);selection=null;render();draw('original')}
- catch(e){clearInterval(timer);busy=false; await load();el('notice').textContent=e.message;if(current?.failures?.length)el('failures').open=true}
- finally{clearInterval(timer);busy=false;for(let k of ['pick','refresh','search','provider','tokens','cutoff','default-cutoff'])el(k).disabled=false}
+ try{
+  current.report=await api('/assess/'+id,{method:'POST',headers:{'X-Preview':current.token,'Content-Type':'application/json'},body:JSON.stringify({provider,max_output_tokens,retry,full_area_percent})});
+  clearInterval(timer);
+  const record=list.find(r=>r.id===id);
+  record.status='Saved';
+  el('pick').selectedOptions[0].textContent=record.name+' / '+record.day+' / Saved / '+id.slice(0,6);
+  if(current.report.moves?.length||current.report.merges?.length||current.report.recommendations.some(r=>r.missing_parts)){
+   await load();
+   return
+  }
+  current.status='Saved';
+  selection=null;
+  render();
+  draw('original')
+ }catch(e){
+  clearInterval(timer);
+  await load();
+  el('notice').textContent=e.message.includes('TokenLimit')?
+   'The model reached its output limit. '+(current?.report?'Your previous report is still saved. ':'')+'You can raise Max output tokens and retry.':e.message;
+  if(current?.failures?.length)el('failures').open=true
+ }finally{
+  busy=false;
+  for(let k of ['pick','refresh','search','provider','tokens','cutoff','default-cutoff'])el(k).disabled=false;
+  syncRunButton()
+ }
 };
 el('original').onclick=()=>draw('original');el('overlay').onclick=()=>draw('overlay');el('damage').onclick=()=>draw('damage');el('part').onclick=()=>draw('part');el('pick').onchange=load;el('refresh').onclick=refresh;
 el('cutoff').onchange=()=>{
