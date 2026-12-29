@@ -23,7 +23,7 @@ Build uses the host Rust toolchain, the local Python image and wheels cached in 
     | atomic report in ~/.local/share/serein-async
     | return JSON
 
-No automatic retries. Eight active inspections maximum. A duplicate in the same mode returns 409 and excess load returns 429. Provider timeout 75 seconds, request timeout 100 seconds. The caller should keep the connection open. No durable job queue or automatic recovery for interrupted work. No scoring targets means zero calls. Python subprocesses reuse mask preparation and decision rules. Tokio and reqwest handle both HTTP calls asynchronously. Results retain provider receipts. Live validated missing component names are saved in the existing damage JSON as missing_parts. Original masks remain intact. Simulations do not write to MinIO.
+No automatic retries. Eight active inspections maximum. A duplicate in the same mode returns 409 and excess load returns 429. Provider timeout 75 seconds, request timeout 100 seconds. The caller should keep the connection open. No durable job queue or automatic recovery for interrupted work. No targets means zero calls. Automatic-only inspections use just the identity call when assessment is requested. Python subprocesses reuse mask preparation and decision rules. Tokio and reqwest handle both HTTP calls asynchronously. Results retain provider receipts. Live validated missing component names are saved in the existing damage JSON as missing_parts. Original masks remain intact. Simulations do not write to MinIO.
 
 ## Safe test
 
@@ -61,3 +61,9 @@ The separate Python dashboard has its own configuration.
 Open /missing?inspection=YYYY/MM/DD/inspection_id directly on the container. No provider key or separate UI process is needed for editing.
 GET /missing-components?inspection=YYYY/MM/DD/inspection_id returns allowed_missing and findings with finding_id and missing_parts. Add &preview=true for a JPEG preview, original frame dimensions and the opening spans.
 PUT /missing-components accepts JSON with inspection, finding_id, names (one or more allowed labels) and expected_names (the last saved array, initially []). A stale update returns 409. Only missing_parts in the finding JSON changes. This action neither creates part masks nor runs inference.
+
+## Camera context and visibility
+
+POST /assess accepts an optional view hint such as "front-right" alongside inspection. Valid values are front, rear, left, right, all four front/rear and left/right combinations joined by a hyphen, other and unknown. The standalone container can operate with MinIO alone. When no hint is available the VLM uses the photo. Never pass labels as commands.
+
+The identity request reviews the green P outlines and vehicle-relative side. The concurrent scoring request estimates how much of each physical part is visible. Its visibility estimate governs the area threshold in recommendations. A partial close-up need not earn 60 area points. For a visual correction compare detected_label with label on the same ID. The original evidence is preserved. Test mode uses simulated answers.

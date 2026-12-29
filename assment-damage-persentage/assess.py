@@ -385,9 +385,170 @@ def prepare_with_panels(image, parts, damage, *, full_area_percent=None):
     resolved = {Path(k).stem:Path(row["merged_into"]).stem for k,row in parts.items() if "merged_into" in row}
     if resolved:
         data["merged_panels"] = resolved
-    if conflicts or provisional or any(t.get("dislocation_candidates") for t in targets):
+    # Keep the original photo clean. Only label affected panels and correction candidates.
+    ids = {t["id"] for t in targets + direct}
+    ids.update(pid for pair in conflicts for pid in pair["ids"])
+    ids.update(pid for item in provisional.values() for pid in item["candidates"])
+    ids.update(pid for t in targets for pid in t.get("dislocation_candidates", {}))
+    boxes = outline_panels(overlay, panels, ids, font)
+    if boxes:
+        data["panel_boxes"] = boxes
+    if boxes or conflicts or provisional or any(t.get("dislocation_candidates") for t in targets):
         data["frame_wh"] = list(image.size)
     return data, overlay, panels
+
+
+VIEWS = ("front", "front-left", "left", "rear-left", "rear", "rear-right", "right", "front-right", "unknown")
+PAIRED = {"front door", "rear door", "front fender", "rear quarter panel", "rocker panel",
+          "front wheel", "rear wheel", "side mirror", "pillar", "front side window",
+          "rear side window", "headlight", "tail light", "fog lamp"}
+VISIBILITY = {"quarter": 25, "half": 50, "full": 100}
+ELEVATIONS = ("above", "level", "below", "unknown")
+
+
+def attach_context(data, source, view=None):
+    """Read only the exact archived inspection. MinIO-only callers can supply a view."""
+    import sqlite3
+    from contextlib import closing
+    context = {}
+    archive = re.search(r"(\d{4}/\d{2}/\d{2}/([0-9a-f]{32}))/?$", source)
+    db = HERE.parent / "data/serein.sqlite3"
+    if archive and db.is_file():
+        try:
+            with closing(sqlite3.connect(db.as_uri()+"?mode=ro", uri=True, timeout=.2)) as conn:
+                row = conn.execute(
+                    "SELECT json_extract(baseline_json,'$.view'), "
+                    "json_extract(snapshot_json,'$.local.findings') "
+                    "FROM review_v3_inspection JOIN review_v3_archive USING(inspection_id) "
+                    "WHERE inspection_id=? AND manifest_key=?",
+                    (archive[2], archive[1]+"/image.png")).fetchone()
+            if row:
+                view = view or row[0]
+                ratings = {f["id"]:(f["damage_type"], f["damage_confidence"])
+                           for f in json.loads(row[1] or "[]")}
+                levels = {}
+                for part in data["targets"] + data["automatic"]:
+                    for fid, label in part["findings"].items():
+                        name, rating = ratings.get(fid.split("-")[0], (None, None))
+                        if name == label and rating in ("low", "medium", "high"):
+                            levels[fid] = rating
+                if levels:
+                    context["damage_confidence"] = levels
+        except (sqlite3.Error, OSError, ValueError, KeyError, TypeError):
+            pass  # Optional metadata. The image and masks are the primary evidence.
+    context["view_hint"] = view if view in VIEWS else "unknown"
+    data["context"] = context
+
+
+def outline_panels(overlay, panels, ids, font):
+    """Identify the actual saved panel masks on the existing second image."""
+    from PIL import ImageChops, ImageFilter
+    from scipy.ndimage import distance_transform_edt
+    boxes = {}
+    draw = ImageDraw.Draw(overlay)
+    for ref, panel in panels.items():
+        pid = Path(ref).stem
+        if pid not in ids:
+            continue
+        box = Image.fromarray(panel).getbbox()
+        x, y, r, b = box
+        boxes[pid] = list(box)
+        roi = panel[y:b, x:r]
+        shape = Image.fromarray(np.pad(roi.astype("uint8")*255, 1))
+        edge = ImageChops.subtract(shape, shape.filter(ImageFilter.MinFilter(3)))
+        overlay.paste("#74ff9a", box, edge.crop((1, 1, r-x+1, b-y+1)))
+        # Use an interior point. The box center may be on glass or in a wheel arch.
+        step = max(1, max(roi.shape)//160)
+        grid = roi[::step, ::step]
+        if not grid.any():
+            grid, step = roi, 1
+        distance = distance_transform_edt(np.pad(grid, 1))[1:-1,1:-1]
+        iy, ix = np.unravel_index(distance.argmax(), grid.shape)
+        cx = min(max(x+int(ix)*step, font.size), max(0, overlay.width-font.size))
+        cy = min(max(y+int(iy)*step, font.size), max(0, overlay.height-font.size))
+        draw.text((cx, cy),pid,font=font,anchor="mm",fill="#74ff9a",stroke_fill="black",stroke_width=2)
+    return boxes
+
+
+def photo_schema(data):
+    def choice(values):
+        return dict(type="string", enum=list(values))
+    part = obj(dict(id=choice(sorted(data["panel_boxes"])), name=choice(["unchanged", *PARTS]),
+                    side=choice(["left","right","unknown"]), visible=choice([*VISIBILITY, "unknown"]),
+                    evidence=dict(type="string")))
+    return obj(dict(view=choice(VIEWS), elevation=choice(ELEVATIONS),
+                    parts=dict(type="array",items=part)))
+
+
+def parse_review(data, answer):
+    review = answer.get("photo_review")
+    if review is None:
+        return {}, {}  # Older saved responses and providers without structured output.
+    if (not isinstance(review, dict) or review.get("view") not in VIEWS
+            or review.get("elevation") not in ELEVATIONS or not isinstance(review.get("parts"),list)):
+        raise ValueError("Invalid photo review")
+    checked = {}
+    for item in review["parts"]:
+        pid = item.get("id") if isinstance(item,dict) else None
+        if (not isinstance(pid, str) or pid not in data.get("panel_boxes", {}) or pid in checked
+                or item.get("name") not in [*PARTS, "unchanged"]
+                or item.get("side") not in ("left", "right", "unknown")
+                or item.get("visible") not in [*VISIBILITY, "unknown"]
+                or not isinstance(item.get("evidence"), str)):
+            raise ValueError("Invalid photo part review")
+        checked[pid] = item
+    for pid in data.get("panel_boxes", {}):
+        checked.setdefault(pid, dict(name="unchanged", side="unknown", visible="unknown", evidence=""))
+    return dict(view=review["view"], elevation=review["elevation"],
+                view_hint=data.get("context",{}).get("view_hint","unknown")), checked
+
+
+def review_part(target, check, cutoff):
+    """Refine a report by ID without relabeling segmentation evidence or moving a mask."""
+    if not check:
+        return target
+    raw = target["label"]
+    base = base_part(raw)
+    name = base if check["name"] == "unchanged" else check["name"]
+    evidence = check["evidence"].strip()
+    side = check["side"]
+    compatible = (name == base or compatible_panels(base, name)
+                  or {base,name} == {"front windshield","rear windshield"})
+    if (name != base and name in {"headlight","front windshield","rear windshield"}
+            and "dent" in target["findings"].values()):
+        compatible = False
+    if not compatible or not evidence or name not in PAIRED:
+        side = "unknown"
+    label = (side+" " if side != "unknown" else "") + name
+    if not compatible or not evidence:
+        label = raw
+    reviewed = dict(target, label=label, detected_label=raw, side=side,
+                    visual_evidence=evidence if compatible else "",
+                    visible_fraction=check["visible"])
+    if not evidence:
+        reviewed["identity_warning"] = "Part name not verified visually."
+    elif not compatible:
+        reviewed["identity_warning"] = "Incompatible correction. Original part retained."
+    # This flag only controls the automatic 60. The VLM awards the area points below it.
+    if target.get("visible_pixels") and not automatic(raw):
+        percent = VISIBILITY.get(check["visible"])
+        reviewed["full_area_points"] = False
+        if percent:
+            scaled = Decimal(target["affected_pixels"]) * percent
+            reviewed.update(estimated_coverage_pct=round(float(scaled / target["visible_pixels"]), 2),
+                            full_area_points=scaled >= area_cutoff(cutoff)*target["visible_pixels"])
+    return reviewed
+
+
+def finish_review(report, data, camera):
+    if camera:
+        report["photo_review"] = camera
+    ratings = data.get("context", {}).get("damage_confidence", {})
+    for rec in report["recommendations"]:
+        levels = {fid:ratings[fid] for fid in rec["findings"] if fid in ratings}
+        if levels:
+            rec["damage_confidence"] = levels
+    return report
 
 
 def mask_spans(outline):
@@ -413,14 +574,14 @@ def cached_report(path, data=None):
                if base_part(t["label"]) in BUMPER_NEIGHBORS}
     grouped = {}
     for row in report["recommendations"]:
-        name = base_part(row["label"])
+        name = base_part(row.get("detected_label", row["label"]))
         if name in BUMPER_NEIGHBORS:
             grouped.setdefault(name, []).append(row)
     rows = []
     shown = set()
     needs_rescore = False
     for row in report["recommendations"]:
-        name = base_part(row["label"])
+        name = base_part(row.get("detected_label", row["label"]))
         if len(grouped.get(name, ())) < 2:
             rows.append(row)
         elif name not in shown:
@@ -548,12 +709,17 @@ def missing_updates(source, data, rows, report):
     return updates
 
 
-def decide(data, rows, *, replace_threshold=45):
+def decide(data, rows, *, replace_threshold=45, checks=None):
+    checks = checks or {}
+    cutoff = data.get("full_area_percent")
+    def refine(target):
+        return review_part(target, checks.get(target["id"]), cutoff)
+
     rows = scoring_rows(data, rows)
     if not isinstance(rows, list) or len(rows) != len(data["targets"]):
         raise ValueError("Incomplete Luna response")
     expected, direct, rows = resolve_dislocations(data, rows)
-    result = [dict(t, points=None, total=None, action="replace", reason="Lamp or windshield rule")
+    result = [dict(refine(t), points=None, total=None, action="replace", reason="Lamp or windshield rule")
               for t in direct]
     bumper_targets = {base_part(t["label"]): t["id"] for t in expected.values()
                       if base_part(t["label"]) in BUMPER_NEIGHBORS}
@@ -564,8 +730,15 @@ def decide(data, rows, *, replace_threshold=45):
             raise ValueError("Duplicate or unexpected target")
         label, points = row["label"], row["points"]
         missing = target["label"] == "missing part"
-        if (missing and label not in data["allowed_missing"] + ["unknown"]) or (not missing and label != target["label"]):
+        if missing:
+            allowed = data["allowed_missing"] + ["unknown"]
+        else:
+            target = refine(target)
+            allowed = [target["label"], target.get("detected_label", target["label"])]
+        if label not in allowed:
             raise ValueError(f"Invalid component name for {diagnostics.target_id(row['id'])}")
+        if not missing:
+            label = target["label"]
         name = base_part(label)
         if missing and name in BUMPER_NEIGHBORS:
             same_bumper.setdefault(name, []).append(dict(target, label=label, points=points, reason=row["reason"]))
@@ -588,14 +761,15 @@ def decide(data, rows, *, replace_threshold=45):
             action = "replace" if total > replace_threshold else "repair"
         result.append(dict(target, label=label, points=points, total=total, action=action, reason=row["reason"]))
     for name, duplicates in same_bumper.items():
-        findings = [r for r in result if base_part(r["label"]) == name]
+        # A visual rename must not turn two distinct archived IDs into a merge.
+        findings = [r for r in result if base_part(r.get("detected_label", r["label"])) == name]
         winner = next((r for r in findings if r["id"] == bumper_targets.get(name)), None)
         if winner is None:
             winner = max(findings, key=lambda r: r["total"])
         for row in duplicates:
             winner["findings"].update(row["findings"])
         winner["damage_count"] = len(winner["findings"])
-        result = [r for r in result if base_part(r["label"]) != name or r is winner]
+        result = [r for r in result if r not in findings or r is winner]
     return result
 
 
@@ -627,7 +801,11 @@ def provider_key(route=None):
     return keyfile.read_text().strip()
 
 
-def request_body(data, images, *, route=None, max_output_tokens=None):
+def area_guidance():
+    return next(line for line in (HERE/"prompt.txt").read_text().splitlines() if line.startswith("- area "))
+
+
+def request_body(data, images, *, route=None, max_output_tokens=None, identity_only=False):
     string = {"type": "string"}
     points = obj({k: dict(type="integer", minimum=0, maximum=v) for k,v in LIMITS.items()})
     choices = sorted({pid for t in data["targets"] for pid in t.get("dislocation_candidates", {})})
@@ -645,6 +823,8 @@ def request_body(data, images, *, route=None, max_output_tokens=None):
         ids = sorted({pid for pair in data["conflicts"] for pid in pair["ids"]})
         panel = dict(type="string",enum=ids)
         fields["merges"] = dict(type="array",items=obj(dict(keep=panel,drop=panel,reason=string)))
+    if data.get("panel_boxes"):
+        fields["photo_review"] = photo_schema(data)
     schema = obj(fields)
     content = [dict(type="input_text", text=json.dumps(data))]
     for image in images:
@@ -655,12 +835,18 @@ def request_body(data, images, *, route=None, max_output_tokens=None):
         url = "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
         content.append(dict(type="input_image", image_url=url, detail="high"))
     effort = PROVIDERS[provider(route)][3]
-    budget_base = 960
+    budget_base = 960 + 70 * (len(data["targets"]) + len(data["automatic"]))
     if max_output_tokens is None:
         max_output_tokens = min(4800, budget_base + len(data["targets"]) * 140)
     if type(max_output_tokens) is not int or not 1 <= max_output_tokens <= 128_000:
         raise ValueError("Output token limit must be an integer from 1 to 128,000")
     instructions = (HERE/"prompt.txt").read_text()
+    if identity_only:
+        # Keep common photo and vacancy instructions, omit the combined scoring workflow.
+        instructions = instructions.split("[[scoring]]")[0]
+    instructions = instructions.replace("[[scoring]]", "")
+    if "photo_review" not in fields:
+        instructions = re.sub(r"(?m)^PHOTO REVIEW.*\n\n", "", instructions)
     if "additional_missing" in row["properties"]:
         instructions += ("\nFor each standalone missing F inspect the entire cyan opening. Use allowed_missing only. "
                          "Return one row per F. Put the clearest absent component in label and any OTHER "
@@ -738,7 +924,7 @@ def revised_targets(source, data, moves, merges=()):
         selections[fid] = pid
     _, image, parts, damage = load_archive(source)
     current, _ = prepare(image, parts, damage, full_area_percent=data["full_area_percent"])
-    if current != data:
+    if current != {k:v for k,v in data.items() if k != "context"}:
         raise ValueError("Archive changed since the preview")
     updates = {}
     canonical, _, _ = part_outlines(parts, image.size)
@@ -756,6 +942,8 @@ def revised_targets(source, data, moves, merges=()):
         damage[fid] = new
     merge_records(parts, damage, merges, updates)
     revised, _ = prepare(image, parts, damage, full_area_percent=data["full_area_percent"])
+    if "context" in data:
+        revised["context"] = data["context"]
     return revised, updates
 
 
@@ -830,9 +1018,10 @@ def local_report(source, data, reason, receipt=None, *, replace_threshold=45):
                           dislocation=10 if "dislocation" in t["findings"].values() else 0)
         rows.append(dict(id=t["id"], label=label, points=points,
                          reason=f"Local fallback ({reason}). {count} unique damage mask(s). No visual review."))
-    return apply_saved_missing(data, dict(reference=source+"image.png", recommendations=decide(data, rows, replace_threshold=replace_threshold),
+    report = dict(reference=source+"image.png", recommendations=decide(data, rows, replace_threshold=replace_threshold),
                 unresolved=data["unresolved"], receipt=receipt or {}, fallback=reason,
-                full_area_percent=data["full_area_percent"], decision_source="local"))
+                full_area_percent=data["full_area_percent"], decision_source="local")
+    return finish_review(apply_saved_missing(data, report), data, {})
 
 
 class TokenLimit(ValueError):
@@ -875,7 +1064,7 @@ def _assess(folder, source, data, images, key, send, *, route, max_output_tokens
     if path.exists() and not retry:
         return cached_report(path, data)
     rows, receipt, moves, merges = [], {}, [], []
-    if data["targets"] or data.get("provisional") or data.get("conflicts"):
+    if data["targets"] or data["automatic"] or data.get("provisional") or data.get("conflicts"):
         if not key:
             if not path.exists():
                 return _save_report(folder, source, local_report(source,data,"credentials"), {}, [], [])
@@ -931,14 +1120,16 @@ def _finish(folder, source, data, key, send, route, body, request_id):
             raise ValueError("Invalid panel decisions")
         if not isinstance(moves, list):
             raise ValueError("Invalid part corrections")
+        camera, checks = parse_review(data, answer)
         original_data = data
         updates = {}
         if moves or merges:
             stage = "Apply part corrections"
             data, updates = revised_targets(source, data, moves, merges)
         stage = "Validate scores"
-        report = dict(reference=source+"image.png", recommendations=decide(data, rows),
+        report = dict(reference=source+"image.png", recommendations=decide(data, rows, checks=checks),
                       unresolved=data["unresolved"], receipt=receipt)
+        finish_review(report, data, camera)
         updates.update(missing_updates(source, original_data, rows, report))
         stage = "Save report"
         return _save_report(folder, source, report, updates, moves, merges)
@@ -974,13 +1165,14 @@ def main():
     folder = HERE/"state"/source.rstrip("/").split("/")[-1]
     folder.mkdir(parents=True, exist_ok=True)
     data, overlay = prepare(image, parts, damage)
+    attach_context(data, source)
     overlay.save(folder/"preview.jpg", quality=93)
     (folder/"evidence.json").write_text(json.dumps(data, indent=2))
     print(folder)
     if not args.run:
         print(json.dumps(data, indent=2))
         return
-    key = provider_key() if (data["targets"] or data.get("provisional") or data.get("conflicts")) and not (folder/"result.json").exists() else None
+    key = provider_key() if (data["targets"] or data["automatic"] or data.get("provisional") or data.get("conflicts")) and not (folder/"result.json").exists() else None
     print(json.dumps(assess(folder, source, data, (image,overlay), key), indent=2))
 
 

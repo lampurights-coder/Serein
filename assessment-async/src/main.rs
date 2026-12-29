@@ -76,6 +76,8 @@ impl Drop for Lease<'_> {
 struct Input {
     inspection: String,
     #[serde(default)]
+    view: Option<String>,
+    #[serde(default)]
     live: bool,
     #[serde(default)]
     fail_test: bool,
@@ -234,6 +236,23 @@ fn valid_inspection(id: &str) -> bool {
 
 async fn run(app: &App, m: &Metrics, input: &Input) -> R {
     let id = &input.inspection;
+    if let Some(view) = input.view.as_deref() {
+        if !matches!(
+            view,
+            "front"
+                | "rear"
+                | "left"
+                | "right"
+                | "front-left"
+                | "front-right"
+                | "rear-left"
+                | "rear-right"
+                | "other"
+                | "unknown"
+        ) {
+            return Err(8);
+        }
+    }
     if !valid_inspection(id) || input.live && (input.fail_test || input.token_test) {
         return Err(8);
     }
@@ -251,9 +270,17 @@ async fn run(app: &App, m: &Metrics, input: &Input) -> R {
     }
     let _lease = Lease(app, k);
     let _job = m.jobs.enter();
-    let mut prep = helper(json!({"inspection":id,"test":!input.live}), 1).await?;
+    let mut prep = helper(
+        json!({"inspection":id,"test":!input.live,"view":input.view}),
+        1,
+    )
+    .await?;
     if input.token_test && !prep["bodies"].is_null() {
-        prep["bodies"][1]["fixture"] =
+        let last = prep["bodies"]
+            .as_array_mut()
+            .and_then(|b| b.last_mut())
+            .ok_or(1usize)?;
+        last["fixture"] =
             json!({"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}});
     }
     let mut report = if prep["bodies"].is_null() {
@@ -270,11 +297,19 @@ async fn run(app: &App, m: &Metrics, input: &Input) -> R {
         if input.live && token.is_none() {
             fallback = Some("credentials");
         } else {
-            let (identity, scores) = tokio::join!(
-                call(app, m, &prep["bodies"][0], token, false),
-                call(app, m, &prep["bodies"][1], token, input.fail_test)
-            );
-            for result in [identity, scores] {
+            // Automatic replacements still need a view check, never a scoring call.
+            let results = match prep["bodies"].as_array().map(Vec::as_slice) {
+                Some([identity]) => vec![call(app, m, identity, token, input.fail_test).await],
+                Some([identity, scores]) => {
+                    let (a, b) = tokio::join!(
+                        call(app, m, identity, token, false),
+                        call(app, m, scores, token, input.fail_test)
+                    );
+                    vec![a, b]
+                }
+                _ => return Err(1),
+            };
+            for result in results {
                 match result {
                     Ok(reply) => {
                         if reply["status"] == "incomplete"

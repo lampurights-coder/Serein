@@ -104,6 +104,7 @@ def inspections():
 def inputs(prefix, cutoff):
     source,image,parts,damage=engine.load_archive(prefix)
     data,overlay,panels=engine.prepare_with_panels(image,parts,damage,full_area_percent=cutoff)
+    engine.attach_context(data, source)
     body=engine.request_body(data,(image,overlay))
     urls=[entry["image_url"] for entry in body["input"][0]["content"][1:]]
     token=hashlib.sha256(json.dumps(body,sort_keys=True).encode()).hexdigest()
@@ -178,7 +179,7 @@ def run(uid: str, request: Request, options: AssessmentOptions | None = None):
         if previous_status == "Running":
             raise HTTPException(409,"An assessment is already running.")
         key=None
-        if previous_status!="Sync pending" and (previous_status!="Saved" or options.retry) and (data["targets"] or data.get("provisional") or data.get("conflicts")):
+        if previous_status!="Sync pending" and (previous_status!="Saved" or options.retry) and (data["targets"] or data["automatic"] or data.get("provisional") or data.get("conflicts")):
             try:
                 key=engine.provider_key(route)
             except OSError:

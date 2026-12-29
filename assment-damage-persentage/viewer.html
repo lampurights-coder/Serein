@@ -2,6 +2,10 @@
 <title>Serein | Damage assessment</title>
 <style>
 *{box-sizing:border-box}body{margin:0;background:#f3f6f8;color:#102c3c;font:15px/1.5 system-ui,sans-serif}main,header>div{width:min(1260px,95%);margin:auto}header{background:#102e3e;color:white}header>div,.bar,nav,.line{display:flex;align-items:center;gap:12px}header>div{height:66px}header strong{font-size:24px;letter-spacing:-1px}header span{border-left:1px solid #56808b;padding-left:14px;color:#c2d9e2}small{color:#526978;font-size:13px}header small{margin-left:auto;color:#8fe0d3}.bar,article,aside{background:white;border:1px solid #d8e1e6;border-radius:16px;padding:18px}.bar{margin:22px 0;flex-wrap:wrap}input,button,select{font:inherit;border:1px solid #cad8e1;color:inherit;background:white;padding:10px 13px;border-radius:9px}select{flex:1;min-width:220px;max-width:100%}button{cursor:pointer;font-weight:600}button:hover,button.on{border-color:#008375;background:#ebf9f6}button:disabled{opacity:.54;cursor:default}section{display:grid;grid-template-columns:1.65fr 1fr;gap:18px;align-items:start}h2{font-size:19px;margin:0}nav{flex-wrap:wrap;margin:12px 0}nav button{font-size:14px}canvas{width:100%;display:block;background:#eef3f6;border-radius:10px}#run{background:#007768;color:white;border:0}#notice{margin:0 0 14px;color:#086b61}#rows button{display:block;text-align:left;width:100%;margin-top:9px;padding:11px;font-weight:500}#rows small{display:block;margin-top:4px}b{margin-left:auto;color:#066b62;font-size:13px;text-transform:uppercase}b.replace{color:#bc371d}#reason{background:#eff5f7;border-radius:9px;padding:14px;margin-top:14px;white-space:pre-line}#reason:empty{display:none}.line{justify-content:space-between}#caption{margin-top:10px;display:block}aside small{display:block}footer{padding:18px 0}details{margin-top:16px}summary{cursor:pointer}pre{white-space:pre-wrap;font-size:12px;max-height:260px;overflow:auto} @media(max-width:850px){section{grid-template-columns:1fr}input{width:100%}header small{display:none}}
+#viewNote{font-size:14px;color:#17625c;margin:4px 0 8px}
+#viewNote:empty{display:none}
+#rows .reviewed{color:#09665b}
+#rows .line b{flex-shrink:0}
 </style>
 <header><div><strong>Serein</strong><span>Damage assessment</span><small>MinIO &nbsp; / &nbsp; Saved inspections</small></div></header>
 <main><div class="bar"><input type=search id="search" placeholder="Find photo or ID" aria-label="Find photo"><select id="pick" aria-label="Inspection"></select><button id="refresh">Refresh</button><button id="run" disabled>Run assessment</button></div>
@@ -11,11 +15,11 @@
 <summary style="cursor:pointer;font-weight:600">Assessment diagnostics</summary>
 <div id="attempts"></div></details>
 <section><article><div class=line><h2 id="name">Inspection</h2><small id="date"></small></div>
-<nav><button id="original">Original</button><button id="damage" disabled>Damage</button><button id="part" disabled>Part</button><button id="overlay">Model preview</button></nav>
+<div id="viewNote"></div><nav><button id="original">Original</button><button id="damage" disabled>Damage</button><button id="part" disabled>Part</button><button id="overlay">Model preview</button></nav>
 <canvas id="photo"></canvas><small id="caption"></small>
 <details><summary>How scoring works</summary>
 <p>Coverage is the percentage of the visible panel covered by the combined damage masks. Shared pixels count once. The count shown is the number of saved masks. The model groups overlapping detections when they depict the same defect.</p>
-<p>At or above the configured coverage threshold, area scores 60 points. Below the threshold the model chooses 0 to 60 using the photo and coverage. It can award up to 10 points for listed, visible dislocation and up to 30 points for distinct defects, guided by 10 points each.</p>
+<p>The model checks the camera view, panel name and vehicle side. It estimates whether a quarter, half or all of the panel is visible. For example, damage covering 40% of a visible quarter accounts for about 10% of the whole panel. The model judges area from the photo below the full-score threshold. At the threshold the area score is 60. An offline estimate uses the visible mask alone. It can award up to 10 points for listed, visible dislocation and up to 30 points for distinct defects, guided by 10 points each.</p>
 <p>Above 45 total suggests replacement. A total of 45 or less suggests repair. Damaged lamps and windshields go straight to replacement. For a missing part, the model first identifies the component from supported labels or flags it for review.</p></details>
 <details><summary>Evidence sent to the model</summary><pre id="json"></pre></details></article>
 <aside><div class=line><h2>Findings</h2><small id="status"></small></div>
@@ -40,7 +44,7 @@ const labels={avalai:'AvalAI / Gemini 2.5 Flash-Lite',gapgpt:'GapGPT',openai:'Op
 const cutoffKey="serein-full-area-percent";
 const tokensKey=()=> 'serein-token-limit-'+el('provider').value;
 function setBudget(){
- const preset=960;
+ const preset=960+70*((current?.data.targets.length||0)+(current?.data.automatic.length||0));
  const count=current?.data.targets.length||1;
  el('tokens').value=localStorage.getItem(tokensKey())||Math.min(4800,preset+140*count);
 }
@@ -50,7 +54,7 @@ el('provider').value=localStorage.getItem('serein-provider')||'avalai';
 if(!el('provider').value)el('provider').value='avalai';
 setBudget();
 async function api(url,options){const r=await fetch(url,options);if(!r.ok){let x=await r.json().catch(()=>({}));throw Error(x.detail||'Could not load inspection. Refresh and try again.')}return r.json()}
-function clear(){el('missingEditor').hidden=true;el('failures').hidden=true;current=null;images=[];selection=null;el('photo').width=0;el('rows').replaceChildren();for(let k of ['reason','caption','status','json','date','name'])el(k).textContent='';for(let k of ['run','overlay','original','damage','part'])el(k).disabled=true}
+function clear(){el('missingEditor').hidden=true;el('failures').hidden=true;current=null;images=[];selection=null;el('photo').width=0;el('rows').replaceChildren();for(let k of ['reason','caption','status','json','date','name','viewNote'])el(k).textContent='';for(let k of ['run','overlay','original','damage','part'])el(k).disabled=true}
 function choices(preferred){
  let query=el('search').value.trim().toLowerCase(), options=list.filter(r=>(r.name+' '+r.id+' '+r.day).toLowerCase().includes(query));
  el('pick').replaceChildren(...options.map(r=>new Option(r.name+'  /  '+r.day+'  /  '+r.status+'  /  '+r.id.slice(0,6),r.id)));
@@ -157,7 +161,7 @@ function draw(mode){
  el('damage').disabled=!row;
  el('part').disabled=!panel;
  const caption=el('caption');
- caption.textContent=mode==='overlay'?'Cyan shows possible missing or displaced parts. Orange shows other damage. Purple outlines mark conflicting part labels.':'Original photo as prepared for Luna.';
+ caption.textContent=mode==='overlay'?'Cyan shows possible missing or displaced parts. Orange shows other damage. Green P labels show parts. Purple marks conflicting labels.':'Original photo as prepared for Luna.';
  if(!row)el('missingEditor').hidden=true;
  if(!row){el('reason').textContent='';return}
  if(mode==='part'||mode==='damage'){
@@ -180,7 +184,7 @@ function draw(mode){
  const visual=current.visual_reviews?.[row.id];
  if(visual)caption.textContent='VLM / '+(visual.missing_parts.join(' + ')||'No confirmed absence')+' - '+visual.evidence;
  const p=row.points;
- el('reason').textContent=[p?'Area '+p.area+' + Dislocation '+p.dislocation+' + Count '+p.count+' = '+row.total+'/100':'',row.full_area_points && p ? "Full area score applied by the assessment rule." : "",row.reason,
+ el('reason').textContent=[row.identity_warning,row.visual_evidence,p?'Area '+p.area+' + Dislocation '+p.dislocation+' + Count '+p.count+' = '+row.total+'/100':'',row.full_area_points && p ? "Full area score applied by the assessment rule." : "",row.reason,
   ...((current.report?.merges||[]).filter(m=>m.keep===row.id).map(m=>m.reason)),
   ...Object.entries(row.dislocations_from_missing||{}).filter(([id,reason])=>reason!==row.reason)
     .map(([id,reason])=>id+' / '+reason)].filter(Boolean).join('\n')
@@ -202,7 +206,7 @@ function diagnostics(){
 }
 function render(){
  diagnostics();
- const {data,report,status}=current,paid=Boolean(data.targets.length||data.provisional||data.conflicts);
+ const {data,report,status}=current,paid=Boolean(data.targets.length||data.automatic.length||data.provisional||data.conflicts);
  el('status').textContent=status;el('rows').replaceChildren();
  el('run').disabled=status==='Running'||busy;
  el('run').textContent=status==='Sync pending'?'Resume MinIO sync':status==='Saved'?'Run again':retryable.has(status)?'Retry assessment':status!=='Ready'?status:paid?'Run assessment':'Local result';
@@ -213,6 +217,12 @@ function render(){
   el('notice').textContent=(report?'Saved scores. Run again to review conflicting parts. ':'Review conflicting parts before scoring. ')+data.conflicts.map(c=>c.ids.map(id=>id+' '+data.visible_parts[id]).join(' or ')).join(' / ');
  if(stale)el('notice').textContent='Provisional assignments added since the saved report. Showing current masks. Run again to score them.';
  if(report?.fallback)el('notice').textContent='Local scores ('+report.fallback+'). '+(Object.keys(current.visual_reviews||{}).length?'Missing components have a separate visual review.':'No automatic retry.');
+ const review=!stale&&report?.photo_review, hint=review?.view_hint||data.context?.view_hint;
+ const views=[];
+ if(hint&&hint!=='unknown')views.push('Detected view '+hint);
+ if(review)views.push('VLM view '+review.view+(review.elevation==='unknown'?'':' / '+review.elevation));
+ if(review)views.push('Sides refer to the vehicle');
+ el('viewNote').textContent=views.join(' · ');
  let rows=(!stale&&report?.recommendations)||[...data.automatic.map(t=>({...t,action:'replace',reason:'Automatic lamp or windshield rule'})),...data.targets];
  rows=[...rows,...data.unresolved.map(t=>({...t,label:'Unassigned',action:'review',findings:{[t.id]:t.label}}))];
  if(!rows.length)el('rows').textContent='No damage recorded.';
@@ -236,10 +246,23 @@ function render(){
  if(pending.some(item=>item.candidates[item.current].overlap_pct<1))measures.push('Very little overlap / check manually');
  if(report?.moves?.some(move=>move.part_id===row.id))measures.push('Part corrected by VLM');
  if(row.dislocations_from_missing)measures.push('Reclassified from missing part / '+Object.keys(row.dislocations_from_missing).join(', '));
- if(evidence.coverage_pct!=null)measures.push(evidence.coverage_pct+'% coverage');
+ if(evidence.coverage_pct!=null)measures.push(evidence.coverage_pct+'% of visible mask');
+ if(row.detected_label && row.detected_label!==row.label)measures.push('Detected as '+row.detected_label);
+ if(row.identity_warning)measures.push('Check part name');
+ if(row.visible_fraction){
+   const share={quarter:'25%',half:'50%',full:'100%'}[row.visible_fraction];
+   measures.push(share?'VLM estimates '+share+' visible':'Visibility uncertain');
+   if(row.estimated_coverage_pct!=null)measures.push('About '+row.estimated_coverage_pct+'% of whole part damaged')
+ }
  if(evidence.affected_pixels!=null)measures.push(evidence.affected_pixels+' / '+evidence.visible_pixels+' px');
- if(!report&&evidence.full_area_points&&!row.action)measures.push('60 area points');
- b.querySelector('small').textContent=[...new Set(Object.values(row.findings))].join(', ')+' | '+measures.join(' | ');
+
+ const tags=Object.entries(row.findings).map(([id,damage])=>{
+   const level=row.damage_confidence?.[id]||data.context?.damage_confidence?.[id];
+   return level && evidence.findings?.[id]===damage ? damage+' · '+level : damage
+ });
+ const details=b.querySelector('small');
+ details.textContent=[...new Set(tags)].join(', ')+' | '+measures.join(' | ');
+ if(row.visual_evidence)details.className='reviewed';
  b.onclick=()=>{selection={row,button:b};missingEditor(row);draw('damage')};el('rows').append(b)
  }
 }
@@ -250,7 +273,7 @@ el('run').onclick=async()=>{
  const full_area_percent=current.data.full_area_percent;
  if(el('cutoff').valueAsNumber!==full_area_percent)return;
  const retry=current.status==='Saved'||retryable.has(current.status);
- if(current.status!=="Sync pending" && (current.data.targets.length||current.data.provisional||current.data.conflicts) && !confirm((retry?'Send a new paid request via ':'Send one paid request via ')+labels[provider]+' with up to '+max_output_tokens+' output tokens?'))return;
+ if(current.status!=="Sync pending" && (current.data.targets.length||current.data.automatic.length||current.data.provisional||current.data.conflicts) && !confirm((retry?'Send a new paid request via ':'Send one paid request via ')+labels[provider]+' with up to '+max_output_tokens+' output tokens?'))return;
  const id=el('pick').value;busy=true;for(let k of ['pick','refresh','search','run','provider','tokens','cutoff','default-cutoff'])el(k).disabled=true;
  const start=performance.now();
  const showTime=()=>{el('notice').textContent='Waiting for '+labels[provider]+' / '+Math.floor((performance.now()-start)/1000)+' s'};
