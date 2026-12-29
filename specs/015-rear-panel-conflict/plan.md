@@ -1,0 +1,2 @@
+﻿# Plan
+Use the existing Python and NumPy matcher on the 3090. Reproduce the failure from saved SAM, YOLO and damage masks. Resolve panel contradictions upstream of build_findings. Reuse the same decision on historical reads without rewriting stored inspections. Advance the matching version for cache separation. Validate both paths with pytest, compare reports against the read-only SQLite baseline and visually inspect the projected layers. No inference changes or new dependencies.

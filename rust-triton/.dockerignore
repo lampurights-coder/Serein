@@ -1,0 +1,8 @@
+**
+!resize.cu
+!repository/
+!repository/**
+!bin/
+!bin/serein-api
+!adapter.py
+!native_rules.py

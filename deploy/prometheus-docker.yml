@@ -16,4 +16,7 @@ services:
     volumes:
       - ../tools/dist/usr/bin/prometheus:/usr/local/bin/prometheus:ro
       - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ../tools/dist/usr/share/prometheus/web:/usr/share/prometheus/web:ro
+      - ../tools/dist/usr/share/javascript:/usr/share/javascript:ro
+      - ../tools/dist/usr/share/fonts-glyphicons:/usr/share/fonts-glyphicons:ro
       - ../data/metrics:/prometheus

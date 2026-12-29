@@ -5,8 +5,11 @@
 </style>
 <header><div><strong>Serein</strong><span>Damage assessment</span><small>MinIO &nbsp; / &nbsp; Saved inspections</small></div></header>
 <main><div class="bar"><input type=search id="search" placeholder="Find photo or ID" aria-label="Find photo"><select id="pick" aria-label="Inspection"></select><button id="refresh">Refresh</button><button id="run" disabled>Run assessment</button></div>
-<nav aria-label="Luna options"><label>Provider <select id="provider"><option value="avalai">AvalAI / Gemini 2.5 Flash-Lite</option><option value="gapgpt">GapGPT (low)</option><option value="openai">OpenAI (low)</option></select></label><label>Max output tokens <input id="tokens" type="number" min="1" max="128000" step="1" inputmode="numeric" style="width:145px"></label><label>Full area score at (%) <input id="cutoff" type="number" min="0.01" max="100" step="0.01" required style="width:100px"></label><button id="default-cutoff">Use default</button></nav>
+<nav aria-label="Luna options"><label>Provider <select id="provider"><option value="avalai">AvalAI / Gemini 2.5 Flash-Lite</option><option value="gapgpt">GapGPT (medium)</option><option value="openai">OpenAI (medium)</option></select></label><label>Max output tokens <input id="tokens" type="number" min="1" max="128000" step="1" inputmode="numeric" style="width:145px"></label><label>Full area score at (%) <input id="cutoff" type="number" min="0.01" max="100" step="0.01" required style="width:100px"></label><button id="default-cutoff">Use default</button></nav>
 <p id="notice" role=status>Loading saved inspections...</p>
+<details id="failures" hidden style="margin-bottom:16px;background:white;padding:12px;border:1px solid #c6d7df;border-radius:10px">
+<summary style="cursor:pointer;font-weight:600">Assessment diagnostics</summary>
+<div id="attempts"></div></details>
 <section><article><div class=line><h2 id="name">Inspection</h2><small id="date"></small></div>
 <nav><button id="original">Original</button><button id="damage" disabled>Damage</button><button id="part" disabled>Part</button><button id="overlay">Model preview</button></nav>
 <canvas id="photo"></canvas><small id="caption"></small>
@@ -16,7 +19,17 @@
 <p>Above 45 total suggests replacement. A total of 45 or less suggests repair. Damaged lamps and windshields go straight to replacement. For a missing part, the model first identifies the component from supported labels or flags it for review.</p></details>
 <details><summary>Evidence sent to the model</summary><pre id="json"></pre></details></article>
 <aside><div class=line><h2>Findings</h2><small id="status"></small></div>
-<small>Select a row to see its damage mask.</small><div id="rows"></div><div id="reason"></div></aside></section>
+<small>Select a row to see its damage mask.</small><div id="rows"></div><div id="reason"></div>
+<fieldset hidden id="missingEditor" style="margin:12px 0;border:1px solid #bfd2df;border-radius:10px">
+<legend>Missing components</legend>
+<div id="visualResult" style="background:#ebf8f5;border-left:4px solid #00766b;padding:12px;margin:6px 0 14px;line-height:1.5">
+<strong id="visualNames"></strong><div id="visualEvidence"></div><small id="visualSource"></small>
+<button type="button" id="visualCheck">Ask VLM about this opening</button></div>
+<strong>Manual selection</strong><br>
+<small>Choose all components absent from this opening. Only names are saved.</small>
+<div id="nameChoices" style="max-height:220px;overflow:auto;margin:10px 0"></div>
+<button id="saveMissing" type="button">Save names to MinIO</button>
+</fieldset></aside></section>
 <footer><small>Area 60 + dislocation 10 + damage count 30. Above 45 suggests replacement. Lamps and windshields bypass scoring. Review recommendations before use.</small></footer>
 </main>
 <script>
@@ -37,7 +50,7 @@ el('provider').value=localStorage.getItem('serein-provider')||'avalai';
 if(!el('provider').value)el('provider').value='avalai';
 setBudget();
 async function api(url,options){const r=await fetch(url,options);if(!r.ok){let x=await r.json().catch(()=>({}));throw Error(x.detail||'Could not load inspection. Refresh and try again.')}return r.json()}
-function clear(){current=null;images=[];selection=null;el('photo').width=0;el('rows').replaceChildren();for(let k of ['reason','caption','status','json','date','name'])el(k).textContent='';for(let k of ['run','overlay','original','damage','part'])el(k).disabled=true}
+function clear(){el('missingEditor').hidden=true;el('failures').hidden=true;current=null;images=[];selection=null;el('photo').width=0;el('rows').replaceChildren();for(let k of ['reason','caption','status','json','date','name'])el(k).textContent='';for(let k of ['run','overlay','original','damage','part'])el(k).disabled=true}
 function choices(preferred){
  let query=el('search').value.trim().toLowerCase(), options=list.filter(r=>(r.name+' '+r.id+' '+r.day).toLowerCase().includes(query));
  el('pick').replaceChildren(...options.map(r=>new Option(r.name+'  /  '+r.day+'  /  '+r.status+'  /  '+r.id.slice(0,6),r.id)));
@@ -56,6 +69,85 @@ async function load(){
  setBudget();render();draw('original')
  }catch(e){if(v===version)el('notice').textContent=e.message}
 }
+// Enlarge the saved spans for inspection, without dilating the underlying mask.
+function locateSmallMask(spans,sx,sy){
+ const [w,h]=current.frame;
+ let x0=w,y0=h,x1=0,y1=0,pixels=0;
+ for(const [y,x,end] of spans){
+  x0=Math.min(x0,x);x1=Math.max(x1,end);y0=Math.min(y0,y);y1=Math.max(y1,y+1);
+  pixels+=end-x;
+ }
+ if(!pixels)return 'No saved damage pixels.';
+ if(pixels>Math.max(100,w*h*.00025))return '';
+ const canvas=el('photo'),size=Math.round(Math.min(canvas.width,canvas.height)*.30);
+ const side=Math.min(w,h,Math.max(32,x1-x0+16,y1-y0+16));
+ const left=Math.max(0,Math.min(w-side,Math.floor((x0+x1-side)/2)));
+ const top=Math.max(0,Math.min(h-side,Math.floor((y0+y1-side)/2)));
+ const box=[x0*sx-6,y0*sy-6,(x1-x0)*sx+12,(y1-y0)*sy+12];
+ ctx.save();
+ ctx.strokeStyle='#101820';ctx.lineWidth=6;ctx.strokeRect(...box);
+ ctx.strokeStyle='#ffde36';ctx.lineWidth=3;ctx.strokeRect(...box);
+ const zoom=size/side;
+ if(zoom>Math.max(sx,sy)){
+  const dx=x0+x1>w?12:canvas.width-size-12,dy=y0+y1>h?12:canvas.height-size-12;
+  ctx.translate(dx,dy);
+  ctx.drawImage(images[0],left*sx,top*sy,side*sx,side*sy,0,0,size,size);
+  ctx.fillStyle='#ff005e';
+  for(const [y,x,end] of spans)ctx.fillRect((x-left)*zoom,(y-top)*zoom,(end-x)*zoom,zoom);
+  ctx.strokeRect(0,0,size,size);
+ }
+ ctx.restore();
+ return pixels+' saved pixels. Yellow locates the region. Pink shows the exact mask.';
+}
+function missingEditor(row){
+ const editor=el('missingEditor');
+ editor.hidden=true;
+ if(!row||!current.data.targets.some(t=>t.id===row.id&&t.label==='missing part'))return;
+ const review=current.visual_reviews?.[row.id];
+ const check=el('visualCheck');
+ check.hidden=!!review;
+ el('visualNames').textContent=review?'VLM finding / '+(review.missing_parts.join(' + ')||'No confirmed absence'):'No separate visual review yet';
+ el('visualEvidence').textContent=review?.evidence||'Check the marked opening independently of the selections below.';
+ el('visualSource').textContent=review?review.provider+' / '+review.model+' / saved visual review':'';
+ check.onclick=async()=>{
+   if(busy||check.disabled||!confirm('Send the original photo and two crops for one paid visual review? Saved names will stay unchanged.'))return;
+   const page=current,uid=el('pick').value;
+   check.disabled=true;check.textContent='Reviewing opening...';
+   try{
+     const result=await api('/visual-review/'+uid+'/'+row.id,{method:'POST',headers:{'X-Preview':page.token,'Content-Type':'application/json'},
+       body:JSON.stringify({provider:el('provider').value,full_area_percent:page.data.full_area_percent})});
+     page.visual_reviews[row.id]=result;
+     if(current===page&&selection?.row===row){
+       const boxes=[...el('nameChoices').querySelectorAll('input:checked')].map(b=>b.value);
+       missingEditor({...row,missing_parts:boxes});
+     }
+   }catch(e){if(current===page)el('notice').textContent=e.message}
+   finally{check.disabled=false;check.textContent='Ask VLM about this opening'}
+ };
+ const selected=new Set(row.missing_parts||[]);
+ const choices=el('nameChoices');choices.replaceChildren();
+ for(const name of current.data.allowed_missing){
+   const label=document.createElement('label'),box=document.createElement('input');
+   label.style.display='block';box.type='checkbox';box.value=name;box.checked=selected.has(name);
+   label.append(box,document.createTextNode(' '+name));choices.append(label)
+ }
+ editor.hidden=false;
+ el('saveMissing').onclick=async()=>{
+   const names=[...choices.querySelectorAll('input:checked')].map(b=>b.value);
+   if(!names.length||busy)return;
+   const uid=el('pick').value;
+   el('saveMissing').disabled=true;
+   try{
+     await api('/missing/'+uid+'/'+row.id,{method:'POST',headers:{'X-Preview':current.token,'Content-Type':'application/json'},
+       body:JSON.stringify({names,full_area_percent:current.data.full_area_percent})});
+     if(uid!==el('pick').value)return;
+     await load();
+     [...el('rows').children].find(b=>b.textContent.startsWith(row.id+' / '))?.click();
+     el('notice').textContent='Saved missing components to MinIO. No provider call.'
+   }catch(e){el('notice').textContent=e.message}
+   finally{el('saveMissing').disabled=false}
+ }
+}
 function draw(mode){
  if(!current)return;
  ctx.drawImage(images[mode==='overlay'?1:0],0,0);
@@ -65,7 +157,8 @@ function draw(mode){
  el('damage').disabled=!row;
  el('part').disabled=!panel;
  const caption=el('caption');
- caption.textContent=mode==='overlay'?'Cyan shows possible missing or displaced parts. Orange shows other damage.':'Original photo as prepared for Luna.';
+ caption.textContent=mode==='overlay'?'Cyan shows possible missing or displaced parts. Orange shows other damage. Purple outlines mark conflicting part labels.':'Original photo as prepared for Luna.';
+ if(!row)el('missingEditor').hidden=true;
  if(!row){el('reason').textContent='';return}
  if(mode==='part'||mode==='damage'){
   const showingPart=mode==='part';
@@ -77,34 +170,77 @@ function draw(mode){
   for(const mask of masks)for(const [y,x,end] of mask||[])ctx.rect(x*scaleX,y*scaleY,(end-x)*scaleX,scaleY);
   ctx.fill();
   caption.textContent=showingPart?'Part mask / '+row.label:'Selected damage / '+row.label+' / '+ids.join(', ');
+  if(!showingPart){
+   const hint=locateSmallMask(masks.filter(Boolean).flat(),scaleX,scaleY);
+   if(hint)caption.textContent+=' — '+hint;
+   if(!panel&&Object.values(row.findings).includes('missing part'))
+    caption.textContent+=' Missing part has no separate part mask.';
+  }
  }
+ const visual=current.visual_reviews?.[row.id];
+ if(visual)caption.textContent='VLM / '+(visual.missing_parts.join(' + ')||'No confirmed absence')+' - '+visual.evidence;
  const p=row.points;
  el('reason').textContent=[p?'Area '+p.area+' + Dislocation '+p.dislocation+' + Count '+p.count+' = '+row.total+'/100':'',row.full_area_points && p ? "Full area score applied by the assessment rule." : "",row.reason,
+  ...((current.report?.merges||[]).filter(m=>m.keep===row.id).map(m=>m.reason)),
   ...Object.entries(row.dislocations_from_missing||{}).filter(([id,reason])=>reason!==row.reason)
     .map(([id,reason])=>id+' / '+reason)].filter(Boolean).join('\n')
 }
+function diagnostics(){
+ const failures=current.failures||[],box=el('failures'),list=el('attempts');
+ box.hidden=!failures.length;
+ box.open=retryable.has(current.status);
+ list.replaceChildren();
+ for(const f of failures){
+  const entry=document.createElement('p');
+  entry.style.whiteSpace='pre-wrap';
+  const usage=f.tokens==null?'':f.tokens+' / '+f.limit+' output tokens';
+  entry.textContent=[[new Date(f.time).toLocaleString(),f.provider,f.model,f.effort,usage,f.seconds!=null?f.seconds+' s':''].filter(Boolean).join(' ? '),
+   f.stage+' ? '+f.reason,
+   f.expected?'Expected '+f.expected.join(', ')+'   /   Received '+(f.received.join(', ')||'no readable rows'):''].filter(Boolean).join('\n');
+  list.append(entry)
+ }
+}
 function render(){
- const {data,report,status}=current,paid=data.targets.length>0;
+ diagnostics();
+ const {data,report,status}=current,paid=Boolean(data.targets.length||data.provisional||data.conflicts);
  el('status').textContent=status;el('rows').replaceChildren();
  el('run').disabled=status==='Running'||busy;
- el('run').textContent=status==='Saved'?'Run again':retryable.has(status)?'Retry assessment':status!=='Ready'?status:paid?'Run assessment':'Local result';
+ el('run').textContent=status==='Sync pending'?'Resume MinIO sync':status==='Saved'?'Run again':retryable.has(status)?'Retry assessment':status!=='Ready'?status:paid?'Run assessment':'Local result';
  el('notice').textContent=status==='Saved'?(report?.needs_rescore?'An older report scored the same bumper multiple times. Run again for a combined score.':'Saved scores reflect the rules at the time of the call.'):status==='Running'?'The model is processing this inspection. Refresh to check.':status==='Validation failed'?'The model replied, but the result did not pass validation.':status==='Incomplete'?'The provider returned an incomplete result.':status==='Interrupted'?'The request ended without a saved response.':paid?'Preview is free. Run assessment sends one paid request via '+labels[el('provider').value]+'.':'No Luna call needed.';
- let rows=report?.recommendations||[...data.automatic.map(t=>({...t,action:'replace',reason:'Automatic lamp or windshield rule'})),...data.targets];
+ if(status==='Sync pending')el('notice').textContent='Resume saving the validated result. No paid call.';
+ const stale=report&&report.unresolved?.some(item=>data.provisional?.[item.id]);
+ if(data.conflicts?.length && !report?.merges)
+  el('notice').textContent=(report?'Saved scores. Run again to review conflicting parts. ':'Review conflicting parts before scoring. ')+data.conflicts.map(c=>c.ids.map(id=>id+' '+data.visible_parts[id]).join(' or ')).join(' / ');
+ if(stale)el('notice').textContent='Provisional assignments added since the saved report. Showing current masks. Run again to score them.';
+ if(report?.fallback)el('notice').textContent='Local scores ('+report.fallback+'). '+(Object.keys(current.visual_reviews||{}).length?'Missing components have a separate visual review.':'No automatic retry.');
+ let rows=(!stale&&report?.recommendations)||[...data.automatic.map(t=>({...t,action:'replace',reason:'Automatic lamp or windshield rule'})),...data.targets];
  rows=[...rows,...data.unresolved.map(t=>({...t,label:'Unassigned',action:'review',findings:{[t.id]:t.label}}))];
  if(!rows.length)el('rows').textContent='No damage recorded.';
  for(let row of rows){
  let b=document.createElement('button');b.innerHTML='<div class=line><span></span><b></b></div><small></small>';
- b.querySelector('span').textContent=row.id+' / '+row.label;
+ const names=row.missing_parts||Object.values(row.missing_by_finding||{}).flat();
+ const title=names.length?[...new Set(names)].join(' + '):row.label==='unknown'?'Missing component ? review needed':row.label;
+ b.querySelector('span').textContent=row.id+' / '+title;
  let act=b.querySelector('b');act.textContent=(row.total!=null?row.total+' / ':'')+(row.action||(status==='Running'?'Pending':status==='Ready'?'Unscored':'No score'));if(row.action==='replace')act.className='replace';
  const evidence=[...data.targets,...data.automatic].find(item=>item.id===row.id)||row;
  const count=row.damage_count??evidence.damage_count??Object.keys(row.findings).length;
  const measures=[count+(count===1?' damage mask':' damage masks')];
+ const visual=current.visual_reviews?.[row.id];
+ if(visual)measures.push('VLM missing: '+(visual.missing_parts.join(' + ')||'none confirmed'));
+ if(names.length)measures.push(names.length+' missing component'+(names.length===1?'':'s')+' / no part mask');
+ const pending=Object.keys(row.findings).map(fid=>data.provisional?.[fid]).filter(Boolean);
+ const merged=Object.entries(data.merged_panels||{}).filter(([old,id])=>id===row.id).map(([old])=>old);
+ if(merged.length)measures.push('Merged '+merged.join(', ')+' into '+row.id);
+ if(data.conflicts?.some(c=>c.ids.includes(row.id)))measures.push('Conflicting labels');
+ if(pending.length)measures.push('Provisional part');
+ if(pending.some(item=>item.candidates[item.current].overlap_pct<1))measures.push('Very little overlap / check manually');
+ if(report?.moves?.some(move=>move.part_id===row.id))measures.push('Part corrected by VLM');
  if(row.dislocations_from_missing)measures.push('Reclassified from missing part / '+Object.keys(row.dislocations_from_missing).join(', '));
  if(evidence.coverage_pct!=null)measures.push(evidence.coverage_pct+'% coverage');
  if(evidence.affected_pixels!=null)measures.push(evidence.affected_pixels+' / '+evidence.visible_pixels+' px');
  if(!report&&evidence.full_area_points&&!row.action)measures.push('60 area points');
  b.querySelector('small').textContent=[...new Set(Object.values(row.findings))].join(', ')+' | '+measures.join(' | ');
- b.onclick=()=>{selection={row,button:b};draw('damage')};el('rows').append(b)
+ b.onclick=()=>{selection={row,button:b};missingEditor(row);draw('damage')};el('rows').append(b)
  }
 }
 el('run').onclick=async()=>{
@@ -114,14 +250,14 @@ el('run').onclick=async()=>{
  const full_area_percent=current.data.full_area_percent;
  if(el('cutoff').valueAsNumber!==full_area_percent)return;
  const retry=current.status==='Saved'||retryable.has(current.status);
- if(current.data.targets.length && !confirm((retry?'Send a new paid request via ':'Send one paid request via ')+labels[provider]+' with up to '+max_output_tokens+' output tokens?'))return;
+ if(current.status!=="Sync pending" && (current.data.targets.length||current.data.provisional||current.data.conflicts) && !confirm((retry?'Send a new paid request via ':'Send one paid request via ')+labels[provider]+' with up to '+max_output_tokens+' output tokens?'))return;
  const id=el('pick').value;busy=true;for(let k of ['pick','refresh','search','run','provider','tokens','cutoff','default-cutoff'])el(k).disabled=true;
  const start=performance.now();
  const showTime=()=>{el('notice').textContent='Waiting for '+labels[provider]+' / '+Math.floor((performance.now()-start)/1000)+' s'};
  showTime();
  const timer=setInterval(showTime,1000);
- try{current.report=await api('/assess/'+id,{method:'POST',headers:{'X-Preview':current.token,'Content-Type':'application/json'},body:JSON.stringify({provider,max_output_tokens,retry,full_area_percent})});current.status='Saved';const record=list.find(r=>r.id===id);record.status='Saved';el('pick').selectedOptions[0].textContent=record.name+' / '+record.day+' / Saved / '+id.slice(0,6);selection=null;render();draw('original')}
- catch(e){busy=false; await load();el('notice').textContent=e.message+' '+el('notice').textContent}
+ try{current.report=await api('/assess/'+id,{method:'POST',headers:{'X-Preview':current.token,'Content-Type':'application/json'},body:JSON.stringify({provider,max_output_tokens,retry,full_area_percent})});if(current.report.moves?.length||current.report?.merges?.length||current.report?.recommendations.some(r=>r.missing_parts)){busy=false;await load();return}current.status='Saved';const record=list.find(r=>r.id===id);record.status='Saved';el('pick').selectedOptions[0].textContent=record.name+' / '+record.day+' / Saved / '+id.slice(0,6);selection=null;render();draw('original')}
+ catch(e){clearInterval(timer);busy=false; await load();el('notice').textContent=e.message;if(current?.failures?.length)el('failures').open=true}
  finally{clearInterval(timer);busy=false;for(let k of ['pick','refresh','search','provider','tokens','cutoff','default-cutoff'])el(k).disabled=false}
 };
 el('original').onclick=()=>draw('original');el('overlay').onclick=()=>draw('overlay');el('damage').onclick=()=>draw('damage');el('part').onclick=()=>draw('part');el('pick').onchange=load;el('refresh').onclick=refresh;

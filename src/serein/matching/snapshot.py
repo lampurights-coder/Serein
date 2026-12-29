@@ -16,15 +16,16 @@ from serein.matching.assignment import (
 )
 from serein.matching.edges import seam_radius
 from serein.matching.evidence import observations, pack, unpack
-from serein.matching.findings import build_findings
+from serein.matching.findings import build_findings, resolve_panel_scratches
 from serein.matching.geometry import Transform
 from serein.matching.front_panels import FRONT_PANEL_REASON, duplicate_front_panels, repair_saved_front_panels
 from serein.matching.headlight_seams import WEAK_HEADLIGHT_LINK, weak_headlight_links
 from serein.matching.joints import proposals
-from serein.matching.missing import assessments, refine_bumper_gap, visible_hood_conflicts, vacancy_remainders
+from serein.matching.missing import assessments, raised_hood, refine_bumper_gap, visible_hood_conflicts, vacancy_remainders
 
 from serein.matching.parts import fuse_links, part_family, is_front_windshield, agreement_family
 from serein.matching.rear_bumper_overlap import repair_rear_bumper_overlap
+from serein.matching.rear_panels import resolve_rear_panels, repair_saved_rear_panels
 from serein.matching.rear_quarter import REAR_QUARTER_REASON, duplicate_fenders, repair_saved_quarter_panel
 
 
@@ -50,6 +51,7 @@ def build(image, capture, original, angle, family=None, damage_threshold=None):
             )
         )
     parts = fuse_links(fused, evidence, image.size, family)
+    parts = resolve_rear_panels(parts, evidence)
     duplicate_ids = duplicate_fenders(parts) | duplicate_front_panels(parts)
     findings, layers, disposition = build_findings(evidence, parts, duplicate_parts=duplicate_ids, damage_threshold=damage_threshold)
     refine_bumper_gap(image, parts, findings, layers, disposition)
@@ -99,7 +101,7 @@ def build(image, capture, original, angle, family=None, damage_threshold=None):
     )
     suppress_dots(snapshot)
     resolve_lamps(snapshot)
-    resolve_nested_paint(snapshot)
+    resolve_nested_surface_marks(snapshot)
     resolve_bumper_cracks(snapshot)
     filter_incompatible_parts(snapshot, parts)
     normalize_parts(snapshot)
@@ -237,12 +239,17 @@ def read_snapshot(snapshot_json):
     suppress_dots(snapshot)
     changed = set() if snapshot.get("matching_version", 0) >= 3 else repair_saved_doors(snapshot)
     changed.update(restored)
+    if snapshot.get("matching_version") == 42:
+        # Saved v42 inspections have the two real intersections but the old seam label.
+        changed.update(resolve_panel_scratches(
+            snapshot["local"]["findings"], snapshot["layers"], snapshot["evidence"], 0.30
+        ))
     changed.update(repair_saved_bumpers(snapshot))
     if snapshot.get("matching_version", 0) < 5:
         changed.update(repair_saved_trunk(snapshot))
     if snapshot.get("matching_version", 0) < 12:
         changed.update(repair_saved_panels(snapshot, REAR_PANEL_FAMILIES, REAR_PANEL_EVIDENCE))
-    if snapshot.get("matching_version", 0) < 13:
+    if snapshot.get("matching_version", 0) < 40:
         changed.update(repair_saved_panels(snapshot, FENDER_FAMILIES, FENDER_EVIDENCE))
     obsolete_links = {}
     if snapshot.get("matching_version", 0) < 14:
@@ -254,10 +261,12 @@ def read_snapshot(snapshot_json):
         changed.update(repaired)
         obsolete_links.update(dict.fromkeys(front_links, FRONT_PANEL_REASON))
     changed.update(resolve_lamps(snapshot))
-    changed.update(resolve_nested_paint(snapshot))
+    changed.update(resolve_nested_surface_marks(snapshot))
     changed.update(resolve_bumper_cracks(snapshot))
     filter_incompatible_parts(snapshot, obsolete_links=obsolete_links)
     changed.update(normalize_parts(snapshot))
+    if snapshot.get('matching_version', 0) < 41:
+        changed.update(repair_saved_rear_panels(snapshot))
     changed.update(repair_rear_bumper_overlap(snapshot))
     changed.update(mask_only_vacancies(snapshot))
     return snapshot, changed & snapshot["layers"].keys()
@@ -361,10 +370,10 @@ def resolve_bumper_cracks(snapshot):
     return repaired
 
 
-def resolve_nested_paint(snapshot):
+def resolve_nested_surface_marks(snapshot):
     """Break a bumper/fender tie only when both SAM outlines claim the same surface."""
     local = snapshot["local"]
-    pending = [f for f in local["findings"] if f["damage_type"] == "paint damage"
+    pending = [f for f in local["findings"] if f["damage_type"] in {"paint damage", "scratch"}
                and not f["assignment"]["part_id"] and f.get("reason") == COMPETING_MASKS]
     masks = snapshot.get("part_masks", {})
     if not pending or not masks:
@@ -392,6 +401,22 @@ def resolve_nested_paint(snapshot):
         (score, share, owner, mask), (second, _, _, other) = sorted(hits, key=lambda h: -h[0])
         if score - second < .20 or np.count_nonzero(mask & other) < .90 * min(mask.sum(), other.sum()):
             continue
+        if finding["damage_type"] == "scratch":
+            # The 80% seam decision still comes first. Only break a tie if
+            # a separate, stronger bumper confirms the fender is not bumper.
+            if owner["name"] != "front_fender" or min(h[1] for h in hits) < .80:
+                continue
+            bumper = next(h[2] for h in hits if h[2]["name"] == "front_bumper")
+            alternatives = [e for e in sam.values()
+                            if part_family(e["native_class"])[0] == "front_bumper"
+                            and e["full_score"] >= second + .20
+                            and e["id"] in bumper["evidence_ids"]]
+            if len(alternatives) != 1:
+                continue
+            narrow = unpack(alternatives[0]["binary_mask"])
+            if (np.any(narrow & damage) or np.count_nonzero(narrow & mask) > .05 * narrow.sum()
+                    or np.count_nonzero(narrow & other) < .90 * narrow.sum()):
+                continue
         finding["assignment"].update(part_id=owner["id"], name=owner["name"], side=owner["side"],
                                      share=share, source="local", confidence="medium")
         finding.update(ownership_state="direct", reason="Stronger SAM prediction on nested bumper and fender masks")
@@ -588,6 +613,82 @@ def mask_only_vacancies(snapshot):
     return changed
 
 
+
+def provisional_owners(snapshot):
+    """Last report step only. Preserve raw ownership and all existing multi-part links."""
+    local = snapshot["local"]
+    pending = [f for f in local["findings"] if not f["assignment"]["part_id"]
+               and f["damage_type"] != "missing part"]
+    if not pending:
+        return set()
+    masks = snapshot.get("part_masks", {})
+    parts = {p["id"]: p for p in local["parts"] if p["id"] in masks}
+    if not parts:
+        return set()
+    outlines = {pid: unpack(masks[pid]) for pid in parts}
+    evidence = {e["id"]: e for e in snapshot["evidence"] if e["source_role"].startswith("parts_")}
+    support = {}
+    for pid, part in parts.items():
+        rows = [evidence[eid] for eid in part["evidence_ids"] if eid in evidence
+                and part_family(evidence[eid]["native_class"])[0] == part["name"]]
+        support[pid] = (len({e["source_role"] for e in rows}),
+                        max((e["full_score"] for e in rows), default=0))
+    glass = [outlines[k] for k, p in parts.items() if is_front_windshield(p["name"])]
+    raised = {k for k,p in parts.items() if p["name"] == "hood" and raised_hood(outlines[k], glass)}
+    changed = set()
+    for f in pending:
+        fid, kind = f["id"], f["damage_type"]
+        layer = snapshot["layers"][fid]
+        damage = unpack(layer["damage"])
+        x, y, w, h = layer["damage"]["box"]
+        crop = np.s_[y:y+h, x:x+w]
+        marked = damage[crop]
+        radius = seam_radius(damage.size)
+        near = np.s_[max(0, y-radius):y+h+radius, max(0, x-radius):x+w+radius]
+        distance = None
+        ranked = []
+        for pid, p in parts.items():
+            name = p["name"]
+            if kind in DAMAGE_PARTS and name not in DAMAGE_PARTS[kind]:
+                continue
+            if kind == "flat tire" and name not in WHEEL_PARTS:
+                continue
+            if kind == "dent" and (name in DENT_EXCLUSIONS or pid in raised):
+                continue
+            if kind == "paint damage" and name in UNPAINTED_PARTS:
+                continue
+            if kind == "dislocation" and name in WHEEL_PARTS | WINDSHIELD_PARTS:
+                continue
+            if agreement_family(name) and f.get("agreement") != "both":
+                continue
+            hits = int(np.count_nonzero(marked & outlines[pid][crop]))
+            gap = 0.0
+            if not hits:
+                nearby = outlines[pid][near]
+                if not nearby.any():
+                    continue
+                if distance is None:
+                    distance = ndimage.distance_transform_edt(~damage[near])
+                gap = float(distance[nearby].min())
+                if gap > radius:
+                    continue
+            # Direct coverage wins. At a segmentation gap take the nearest valid edge.
+            ranked.append((hits, -gap, *support[pid], -masks[pid]["area"], pid))
+        if not ranked:
+            continue
+        ranked.sort(reverse=True)
+        hits, *_, pid = ranked[0]
+        winner = parts[pid]
+        f["assignment"].update(part_id=pid, name=winner["name"], side=winner["side"],
+                               confidence="low", source="local", share=hits/layer["damage"]["area"])
+        f.update(ownership_state="provisional", reason=("Provisional part from mask overlap" if hits else "Provisional part from nearby edge"),
+                 candidate_part_ids=[r[-1] for r in ranked])
+        layer.update(part=masks[pid], intersection=pack(damage & outlines[pid]) if hits else None)
+        changed.add(fid)
+    local["unassigned"] = [fid for fid in local["unassigned"] if fid not in changed]
+    return changed
+
+
 def read_report(snapshot_json):
     """Keep original assignment evidence for replay, filter each reported owner separately."""
     snapshot, changed = read_snapshot(snapshot_json)
@@ -599,6 +700,7 @@ def read_report(snapshot_json):
     remove_links(snapshot, removed)
     rejected = vacancy_remainders(snapshot, HOOD_CONFLICT)
     remove_links(snapshot, rejected)
+    changed.update(provisional_owners(snapshot))
     snapshot["missing"] = assessments(snapshot["local"]["findings"], snapshot["layers"])
     return snapshot, changed & snapshot["layers"].keys()
 

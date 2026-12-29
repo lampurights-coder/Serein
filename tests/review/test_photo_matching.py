@@ -589,3 +589,139 @@ def test_026501_standalone_open_bay_with_grille_link_and_no_hood_control():
     for excluded in ("hood", "front windshield"):
         remaining = [p for p in parts if p[1] != excluded]
         assert len(list(hood_report_items([(row, crop)], remaining))) == 1
+
+
+@pytest.mark.parametrize("entry", ["new_inspection", "reopened_inspection"])
+def test_005165_nested_fender_on_left_quarter(entry):
+    case = json.loads(PHOTO_CASE.with_name("005165.json").read_text(encoding="utf-8"))
+    saved = case["saved"]
+    snapshot = (rebuild_inspection(case) if entry == "new_inspection"
+                else read_snapshot(json.dumps(saved))[0])
+    panel = unpack(saved["part_masks"]["P12"])
+    for old in saved["local"]["findings"]:
+        if old["id"] not in saved["local"]["unassigned"]:
+            continue
+        damage = unpack(saved["layers"][old["id"]]["damage"])
+        matches = [f for f in snapshot["local"]["findings"]
+                   if set(old["evidence_ids"]) <= set(f["evidence_ids"])
+                   and f["damage_type"] == old["damage_type"]
+                   and f["assignment"]["name"] == "rear_quarter_panel"]
+        assert matches, old["id"]
+        f = matches[0]
+        assert f["assignment"]["side"] == "left"
+        layer = snapshot["layers"][f["id"]]
+        assert np.array_equal(unpack(layer["damage"]), damage)
+        assert np.array_equal(unpack(layer["intersection"]), damage & panel)
+    assert len(saved["local"]["unassigned"]) == 10
+    assert not snapshot["local"]["unassigned"]
+
+
+@pytest.mark.parametrize("entry", ["new_inspection", "reopened_inspection"])
+def test_059326_hatch_and_bumper_damage(entry):
+    case = json.loads(PHOTO_CASE.with_name("059326.json").read_text())
+    old = case["saved"]
+    report = (rebuild_inspection(case) if entry == "new_inspection"
+              else read_snapshot(json.dumps(old))[0])
+    raw = {r["id"]: r["binary_mask"] for r in old["evidence"]}
+    assert raw == {r["id"]: r["binary_mask"] for r in report["evidence"]}
+    findings = {f["id"]: f for f in report["local"]["findings"]}
+    assert set(findings) == {f["id"] for f in old["local"]["findings"]}
+    assert not report["local"]["unassigned"]
+    for fid, label, name, target in (
+        ("F2", "dent", "trunk_lid", "parts_sam-9"),
+        ("F3", "dent", "trunk_lid", "parts_sam-9"),
+        ("F5", "scratch", "trunk_lid", "parts_sam-9"),
+        ("F6", "scratch", "rear_bumper", "parts_sam-3"),
+    ):
+        f = findings[fid]
+        a = f["assignment"]
+        assert (f["damage_type"], a["name"]) == (label, name)
+        layer = report["layers"][fid]
+        mask = unpack(old["layers"][fid]["damage"])
+        panel = unpack(raw[target])
+        assert layer["damage"] == old["layers"][fid]["damage"]
+        assert layer["part"] == report["part_masks"][a["part_id"]] == raw[target]
+        assert np.array_equal(unpack(layer["intersection"]), mask & panel)
+        assert a["share"] == pytest.approx(panel[mask].mean())
+    assert len([p for p in report["local"]["parts"] if p["name"] == "rear_bumper"]) == 1
+    panels = {p["id"]: p for p in report["local"]["parts"]}
+    for row in report["disposition"]:
+        if row["evidence_id"].startswith("parts_"):
+            assert set(row["links"]) == {k for k, p in panels.items() if row["evidence_id"] in p["evidence_ids"]}
+    assert findings["F2"]["agreement"] == "both"
+    assert findings["F1"]["assignment"]["name"] == "tail_light"
+
+
+@pytest.mark.parametrize("absent", ["parts_yolo-2", "parts_sam-1", "parts_sam-3"])
+def test_059326_requires_separate_bumper_and_plate_evidence(absent):
+    case = json.loads(PHOTO_CASE.with_name("059326.json").read_text())
+    saved = case["saved"]
+    saved["evidence"] = [e for e in saved["evidence"] if e["id"] != absent]
+    report, _ = read_snapshot(json.dumps(saved))
+    assert report["part_masks"] == saved["part_masks"]
+    assert report["local"]["findings"] == saved["local"]["findings"]
+
+def test_059326_preserve_independently_supported_quarter():
+    from serein.matching.rear_panels import resolve_rear_panels
+
+    saved = json.loads(PHOTO_CASE.with_name("059326.json").read_text())["saved"]
+    parts = [dict(p, mask=saved["part_masks"][p["id"]]) for p in saved["local"]["parts"]]
+    quarter = next(p for p in parts if p["id"] == "P3")
+    new_vote = dict(next(r for r in saved["evidence"] if r["id"] == "parts_sam-4"),
+                    id="extra", source_role="parts_yolo", native_class="Left Quarter Panel")
+    quarter["evidence_ids"].append("extra")
+    resolved = resolve_rear_panels(parts, [*saved["evidence"], new_vote])
+    assert quarter in resolved
+    assert next(p for p in resolved if p["id"] == "P8")["mask"] != saved["part_masks"]["P8"]
+
+
+@pytest.mark.parametrize("entry", ["new_inspection", "reopened_inspection"])
+def test_nested_front_bumper_scratches(entry):
+    case = json.loads(PHOTO_CASE.with_name("b07ffd0a.json").read_text())
+    saved = case["saved"]
+    report = (rebuild_inspection(case) if entry == "new_inspection"
+              else read_snapshot(json.dumps(saved))[0])
+    rows = {f["id"]: f for f in report["local"]["findings"]}
+    scratches = [f["id"] for f in saved["local"]["findings"]
+                 if not f["assignment"]["name"] and f["damage_type"] == "scratch"]
+    assert len(scratches) == 16
+    for fid in scratches:
+        assert rows[fid]["assignment"]["name"] == "front_fender"
+        assert rows[fid]["damage_type"] == "scratch"
+        assert fid not in report["local"]["unassigned"]
+        layer = report["layers"][fid]
+        assert layer["damage"] == saved["layers"][fid]["damage"]
+        assert layer["part"] == saved["part_masks"]["P12"]
+        assert np.array_equal(unpack(layer["intersection"]), unpack(layer["part"]) & unpack(layer["damage"]))
+    assert rows["F6"]["assignment"]["name"] == "front_bumper"
+
+
+def test_nested_scratches_require_independent_bumper():
+    saved = json.loads(PHOTO_CASE.with_name("b07ffd0a.json").read_text())["saved"]
+    saved["evidence"] = [e for e in saved["evidence"] if e["id"] != "parts_sam-2"]
+    report, _ = read_snapshot(json.dumps(saved))
+    assert "F8" in report["local"]["unassigned"]
+
+
+@pytest.mark.parametrize("entry", ["new_inspection", "reopened_inspection"])
+def test_076054_one_scratch_crosses_door_and_fender(entry):
+    case = json.loads(PHOTO_CASE.with_name("076054.json").read_text())
+    saved = case["saved"]
+    if entry == "new_inspection":
+        from serein.matching.findings import build_findings
+        parts = [dict(p, mask=saved["part_masks"][p["id"]]) for p in saved["local"]["parts"]]
+        rows, layers, _ = build_findings(saved["evidence"], parts, damage_threshold=.30)
+    else:
+        snapshot, _ = read_snapshot(json.dumps(saved))
+        rows, layers = snapshot["local"]["findings"], snapshot["layers"]
+    assert len(rows) == 2 and len({r["defect_id"] for r in rows}) == 1
+    assert {r["assignment"]["name"] for r in rows} == {"front_door", "front_fender"}
+    damage = unpack(saved["layers"]["F22"]["damage"])
+    assert damage.sum() == 34676
+    for row in rows:
+        assert row["damage_type"] == "scratch" and row["ownership_state"] == "direct"
+        panel = row["assignment"]["part_id"]
+        pixels = damage & unpack(saved["part_masks"][panel])
+        assert pixels.sum() == {"P3": 16768, "P9": 17568}[panel]
+        assert np.array_equal(unpack(layers[row["id"]]["intersection"]), pixels)
+        assert row["assignment"]["share"] == pytest.approx(pixels.sum() / damage.sum())

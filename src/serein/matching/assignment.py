@@ -53,8 +53,16 @@ def duplicate_panel_owner(overlaps, part_masks):
     if names == FENDER_FAMILIES and supported[0][2] < 0.85:
         return None
     a, b = (part_masks[part["id"]] for part in (first, second))
-    if np.count_nonzero(a & b) < minimum_iou * np.count_nonzero(a | b):
-        return None
+    common = np.count_nonzero(a & b)
+    union = np.count_nonzero(a | b)
+    if common < minimum_iou * union:
+        # A fused panel may extend above SAM's outline. Require containment
+        # of the disputed mask and agreement on the larger panel's identity.
+        winner = supported[0][0]["id"]
+        disputed = b if winner == first["id"] else a
+        if (names != FENDER_FAMILIES or common < 0.75 * union
+                or common < 0.95 * np.count_nonzero(disputed)):
+            return None
     return [supported[0]], reason
 
 

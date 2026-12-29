@@ -268,4 +268,51 @@ def build_findings(evidence, parts, *, threshold=rules.minimum_part_share, dupli
                     reason="Connected damage observation",
                 )
             )
+    resolve_panel_scratches(findings, layers, evidence, damage_threshold)
     return findings, layers, disposition
+
+
+# A scratch crossing a seam needs substantial independent support on both
+# panels. Keep proximity-only links, weak seam detections and native
+# dislocations on their existing path.
+BODY_PANELS = BUMPERS | DOOR_FAMILIES | {
+    "front_fender", "rear_quarter_panel", "hood", "trunk_lid", "roof", "rocker_panel",
+}
+
+
+def resolve_panel_scratches(findings, layers, evidence, damage_threshold):
+    """Reclassify one connected scratch without splitting its mask or defect ID."""
+    by_defect = defaultdict(list)
+    for row in findings:
+        if row.get("damage_type") == "dislocation" and row.get("ownership_state") == "edge_supported":
+            by_defect[row["defect_id"]].append(row)
+    changed = set()
+    sources = {e["id"]: e for e in evidence}
+    for rows in by_defect.values():
+        if len(rows) != 2:
+            continue
+        panels = {part_family(r["assignment"]["name"])[0] for r in rows}
+        if len(panels) != 2 or not panels <= BODY_PANELS:
+            continue
+        observations = [sources.get(eid) for eid in rows[0]["evidence_ids"]]
+        if not observations or any(not e or normalized(e["native_class"], []) != "scratch" for e in observations):
+            continue
+        if damage_threshold is not None and max(e["full_score"] for e in observations) < damage_threshold:
+            continue
+        first, second = (layers[r["id"]] for r in rows)
+        a, b = first["intersection"], second["intersection"]
+        area = first["damage"]["area"]
+        if not a or not b or not area or first["damage"] != second["damage"]:
+            continue
+        shared = int(np.count_nonzero(unpack(a) & unpack(b)))
+        # Count shared pixels just once and never as support for a second owner.
+        if min(a["area"], b["area"]) - shared < 0.25 * area:
+            continue
+        if a["area"] + b["area"] - shared <= 0.80 * area:
+            continue
+        for row in rows:
+            row.update(damage_type="scratch", ownership_state="direct",
+                       damage_confidence="high" if row["agreement"] == "both" else "medium",
+                       reason="Two panels cover more than 80% of this scratch")
+            changed.add(row["id"])
+    return changed

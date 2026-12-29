@@ -1,0 +1,12 @@
+name: "serein"
+backend: "python"
+max_batch_size: 0
+input [
+ { name: "PIXELS" data_type: TYPE_UINT8 dims: [ -1 ] },
+ { name: "OPTIONS" data_type: TYPE_UINT8 dims: [ -1 ] }
+]
+output [
+ { name: "INFO" data_type: TYPE_UINT8 dims: [ -1 ] },
+ { name: "BITS" data_type: TYPE_UINT8 dims: [ -1 ] }
+]
+instance_group [{ kind: KIND_GPU count: 1 gpus: [0] }]

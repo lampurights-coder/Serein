@@ -1,0 +1,8 @@
+FROM nvcr.io/nvidia/tritonserver:26.11-py3 AS build
+COPY resize.cu /tmp/resize.cu
+RUN nvcc -O3 --fmad=false -arch=sm_86 -Xcompiler=-fPIC -shared /tmp/resize.cu -o /tmp/libserein_resize.so
+FROM nvcr.io/nvidia/tritonserver:26.11-py3
+COPY repository /repository
+COPY --from=build /tmp/libserein_resize.so /usr/local/lib/libserein_resize.so
+ENTRYPOINT ["/opt/tritonserver/bin/tritonserver"]
+CMD ["--model-repository=/repository","--grpc-address=127.0.0.1","--grpc-port=18081","--allow-http=false","--metrics-address=127.0.0.1","--metrics-port=18082","--exit-on-error=true","--strict-readiness=true","--allow-grpc=true","--model-load-thread-count=1"]

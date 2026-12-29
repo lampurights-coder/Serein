@@ -1,5 +1,7 @@
 """Correct model labels when nearby part masks agree with vehicle geometry."""
 
+from functools import lru_cache
+
 import numpy as np
 from scipy.ndimage import maximum_filter
 
@@ -163,10 +165,12 @@ def _contradictions(items, yolo, viewpoint, family):
 
 
 def correct_part_layout(fused, sam, yolo, viewpoint, family=None):
-    """Run existing layout repairs first. Never invent a part or change mask pixels."""
+    """Run existing layout repairs first. Use only observed labels and preserve the raw model masks."""
     items, changes = _repair_layout(fused, sam, yolo, viewpoint)
     rejected = _contradictions(items, yolo, viewpoint, family)
-    return [item for i, item in enumerate(items) if i not in rejected], changes + list(rejected.values())
+    kept = [item for i, item in enumerate(items) if i not in rejected]
+    resolved, conflicts = _resolve_part_conflicts(kept, sam, yolo, viewpoint, family)
+    return resolved, changes + list(rejected.values()) + conflicts
 
 
 def _repair_layout(fused, sam, yolo, viewpoint):
@@ -298,3 +302,217 @@ def _repair_layout(fused, sam, yolo, viewpoint):
                 result[other] = None
 
     return [item for item in result if item is not None], corrections
+
+
+def _resolve_part_conflicts(items, sam, yolo, viewpoint, family=None):
+    """Only remove an unsupported rival. Score margins alone cannot settle a tie."""
+    if len(items) < 2:
+        return items, []
+    names, sides = zip(*(part_family(x[1], family) for x in items))
+    masks = [x[3] for x in items]
+    scores = [float(x[2]) for x in items]
+    sizes = [int(np.count_nonzero(m)) for m in masks]
+    view = viewpoint.get("view")
+    reliable = view in VIEWS and 0.80 <= (viewpoint.get("score") or 0) <= 1
+    end = view.split("-")[0] if reliable else None
+    step = max(1, min(masks[0].shape) // 240)
+    small = [m[::step, ::step] for m in masks]
+    areas = [int(np.count_nonzero(m)) for m in small]
+    radius = max(2, round(0.025 * np.hypot(*small[0].shape)))
+
+    def adjacent(a, b):
+        return b in ADJACENCY.get(a, ()) or a in ADJACENCY.get(b, ())
+
+    def distinct(a, b):
+        # A nested feature can legitimately share pixels with its parent.
+        for child, parent in (
+            ("window", "door"),
+            ("windshield", "trunk_lid"),
+            ("light", "bumper"),
+            ("wheel", "fender"),
+            ("wheel", "tyre"),
+            ("wheel", "tire"),
+            ("wheel", "rim"),
+            ("license_plate", "bumper"),
+            ("license_plate", "trunk"),
+            ("grille", "bumper"),
+            ("mirror", "door"),
+            ("mirror", "window"),
+            ("fog", "bumper"),
+        ):
+            if (child in a and parent in b) or (child in b and parent in a):
+                return False
+        return True
+
+    @lru_cache(None)
+    def supported(i, source):
+        group = sam if source == "SAM" else yolo
+        for _, label, score, mask in group:
+            name, side = part_family(label, family)
+            if name != names[i] or not compatible_side(side, sides[i]):
+                continue
+            if score >= (0.40 if source == "SAM" else 0.30) and _iou(mask, masks[i]) >= 0.65:
+                return True
+        return False
+
+    def confirmed(i):
+        return supported(i, "SAM") and supported(i, "YOLO")
+
+    @lru_cache(None)
+    def band(i):
+        return maximum_filter(small[i], size=2 * radius + 1) & ~small[i]
+
+    @lru_cache(None)
+    def anchors(i):
+        return {
+            names[j]
+            for j, m in enumerate(small)
+            if j != i
+            and scores[j] >= 0.75
+            and compatible_side(sides[i], sides[j])
+            and areas[j] >= 25
+            and np.count_nonzero(m & small[i]) < 0.20 * min(areas[i], areas[j])
+            and np.count_nonzero(m & band(i)) >= 0.02 * min(areas[i], areas[j])
+        }
+
+    contained = {}
+    decisions = {}
+    protected = set()
+
+    def record(i, keep, evidence):
+        if i in decisions:
+            protected.add(i)
+        protected.update(keep)
+        decisions[i] = dict(
+            action="suppress",
+            instance=i,
+            original=items[i][1],
+            label=items[keep[0]][1],
+            original_score=scores[i],
+            evidence=evidence,
+            winners=list(keep),
+        )
+
+    # Shortlist by sampled containment, verify coverage and IoU at full resolution.
+    for i in range(len(items)):
+        for j in range(i):
+            if min(areas[i], areas[j]) < 40 or not compatible_side(sides[i], sides[j]):
+                continue
+            if np.count_nonzero(small[i] & small[j]) < 0.80 * min(areas[i], areas[j]):
+                continue
+            a, b = sorted((i, j), key=sizes.__getitem__)
+            common = np.count_nonzero(masks[a] & masks[b])
+            if not sizes[a] or common < 0.90 * sizes[a]:
+                continue
+            contained.setdefault(b, []).append(a)
+            if names[a] == names[b] or not distinct(names[a], names[b]):
+                continue
+            if common < 0.75 * (sizes[a] + sizes[b] - common):
+                continue
+            for win, lose in ((a, b), (b, a)):
+                if supported(lose, "YOLO") or items[lose][0] != "SAM" or scores[win] < 0.60:
+                    continue
+                if end in {"front", "rear"} and END.get(names[win], end) != end:
+                    continue
+                nearby = anchors(a) & anchors(b)
+                good = {n for n in nearby if adjacent(names[win], n)}
+                bad = {n for n in nearby if adjacent(names[lose], n)}
+                if bad - good or scores[win] < scores[lose] + 0.10:
+                    continue
+                if not good - bad and not (
+                    end == END.get(names[win])
+                    and end in {"front", "rear"}
+                    and END.get(names[lose]) != end
+                ):
+                    continue
+                if confirmed(win):
+                    record(
+                        lose,
+                        [win],
+                        [
+                            "Same surface",
+                            "SAM and YOLO agree",
+                            str(view),
+                            "Neighbors " + ", ".join(sorted(good)),
+                        ],
+                    )
+
+    # A single weak mask can swallow two distinct, stronger adjacent panels.
+    for i, children in contained.items():
+        if scores[i] > 0.60 or supported(i, "YOLO") or items[i][0] != "SAM":
+            continue
+        strong = [k for k in children if scores[k] >= max(0.70, scores[i] + 0.20)]
+        options = []
+        for j in strong:
+            if names[j] != names[i] or sizes[j] < 0.10 * sizes[i]:
+                continue
+            for k in strong:
+                if not adjacent(names[j], names[k]) or not distinct(names[j], names[k]):
+                    continue
+                if not compatible_side(sides[j], sides[k]) or sizes[k] < 0.10 * sizes[i]:
+                    continue
+                if end in {"front", "rear"} and END.get(names[j], end) != end:
+                    continue
+                if np.count_nonzero(masks[j] & masks[k]) > 0.05 * min(sizes[j], sizes[k]):
+                    continue
+                if np.count_nonzero(masks[i] & (masks[j] | masks[k])) < 0.85 * sizes[i]:
+                    continue
+                if scores[k] >= 0.75 and np.count_nonzero(band(j) & small[k]) >= 0.02 * min(
+                    areas[j], areas[k]
+                ):
+                    options.append([j, k])
+        if len(options) == 1:
+            record(i, options[0], ["Two independent neighboring panels", str(view)])
+    # Conflicting decisions never cascade into another suppression.
+    drop = decisions.keys() - protected
+    # A strong mask can also contain a neighboring panel. Keep both panels
+    # only when an actual YOLO outline independently matches the remainder.
+    replacements = {}
+    if end in {"front", "rear"}:
+        for i, children in contained.items():
+            if i in decisions or i in protected or END.get(names[i]) != end:
+                continue
+            if items[i][0] != "SAM" or scores[i] < 0.75 or supported(i, "YOLO"):
+                continue
+            matches = set()
+            for k in children:
+                if k in decisions or scores[k] < 0.80 or END.get(names[k]) != end:
+                    continue
+                if not 0.20 <= sizes[k] / sizes[i] <= 0.75 or not adjacent(names[i], names[k]):
+                    continue
+                if not distinct(names[i], names[k]) or _coverage(masks[k], masks[i]) < 0.97:
+                    continue
+                remainder = masks[i] & ~masks[k]
+                for _, label, score, mask in yolo:
+                    name, side = part_family(label, family)
+                    if name != names[i] or not compatible_side(side, sides[i]) or score < 0.45:
+                        continue
+                    if _iou(mask, remainder) >= 0.80 and _coverage(mask, masks[k]) < 0.03:
+                        matches.add(k)
+                        break
+            if len(matches) == 1:
+                replacements[i] = matches.pop()
+
+    # Avoid chained changes where a panel used as evidence is itself disputed.
+    kept = []
+    log = [decisions[i] for i in sorted(drop)]
+    for i, item in enumerate(items):
+        if i in drop:
+            continue
+        if i in replacements:
+            k = replacements[i]
+            if k not in replacements:
+                log.append(
+                    dict(
+                        action="trim",
+                        instance=i,
+                        original=item[1],
+                        label=item[1],
+                        original_score=scores[i],
+                        winners=[k],
+                        evidence=[str(view), "YOLO matches the area outside " + items[k][1]],
+                    )
+                )
+                item = (*item[:3], masks[i] & ~masks[k])
+        kept.append(item)
+    return kept, log

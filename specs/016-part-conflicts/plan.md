@@ -1,0 +1,2 @@
+﻿# Plan
+Extend the existing NumPy part layout checks after SAM and YOLO fusion. Use conservative conflict evidence before matching. Keep existing APIs and storage. Test isolated cases first, then compare captured observations on an unchanged baseline and the proposed resolver. Inspect original pixels and affected layers. Separate development examples and a held-out subset. Test all mandatory fresh and reopened cases before deployment. Use a cache version change only when deploying. Keep inspection photos and artifacts outside Git.

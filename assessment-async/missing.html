@@ -1,0 +1,57 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Serein | Missing components</title>
+<style>
+body{margin:0;background:#eff5f7;color:#123349;font:16px/1.45 system-ui}header{background:#103142;color:white;padding:20px 5%;font-size:20px}
+main{max-width:1160px;margin:30px auto;padding:0 4%}form,article{background:white;border:1px solid #d4e1e6;border-radius:14px;padding:20px}
+form{display:flex;gap:12px;flex-wrap:wrap;align-items:center}input,button,select{font:inherit;padding:10px;border-radius:8px;border:1px solid #b7cfda;max-width:100%;box-sizing:border-box}
+#path{flex:1;min-width:min(100%,300px)}button{background:#007469;color:white;cursor:pointer;border:none;padding:11px 18px}button:disabled{opacity:.5}
+section:not([hidden]){display:grid;grid-template-columns:1.55fr 1fr;gap:16px}canvas{width:100%;border-radius:8px}h2{margin:0 0 14px;font-size:20px}label{display:block;padding:6px}input[type=checkbox]{accent-color:#007469;transform:scale(1.2);margin-right:10px}
+#choices{margin:12px 0;max-height:370px;overflow:auto}label:has(:checked){background:#d9f6ed}#message{min-height:24px}small{color:#436375}@media(max-width:770px){section:not([hidden]){grid-template-columns:1fr}}
+</style>
+<header><b>Serein</b> &nbsp; / &nbsp; Missing components</header>
+<main><form id="load"><label for="path">MinIO inspection</label><input id="path" required placeholder="YYYY/MM/DD/inspection_id"><button>Load inspection</button></form>
+<p role="status" id="message"></p>
+<section hidden id="editor"><article><canvas id="image"></canvas><label><input id="mask" type="checkbox" checked>Show detected opening</label><small>The highlight marks the opening. Missing components have no separate masks.</small></article>
+<article><h2>Manual selection</h2><select id="region" aria-label="Missing region"></select><div id="choices"></div><button id="save">Save names to MinIO</button><p><small>No VLM request. The original photo and masks stay unchanged.</small></p></article></section></main>
+<script>
+const $=id=>document.getElementById(id),msg=s=>$('message').textContent=s;
+let data,picture,revision=0;
+const current=()=>data.findings[$('region').selectedIndex];
+function draw(){
+ const c=$('image'),ctx=c.getContext('2d');c.width=picture.width;c.height=picture.height;ctx.drawImage(picture,0,0);
+ if($('mask').checked){ctx.scale(c.width/data.frame[0],c.height/data.frame[1]);ctx.fillStyle='#ff2065a0';for(const [y,x,end] of current().region)ctx.fillRect(x,y,end-x,1)}
+}
+function render(){
+ draw();const row=current(); $('choices').replaceChildren();
+ for(const name of data.allowed_missing){
+ const label=document.createElement('label'),box=document.createElement('input');box.type='checkbox';box.value=name;box.checked=row.missing_parts.includes(name);
+ label.append(box,document.createTextNode(name));$('choices').append(label)}
+ msg(row.finding_id+' / '+(row.missing_parts.join(', ')||'Select all missing components.'))
+}
+async function request(url,options){
+ const r=await fetch(url,{cache:'no-store',...options}),body=await r.json();if(!r.ok)throw Error(body.error||'Could not process inspection.');return body
+}
+async function load(){
+ const id=$('path').value.trim(),v=++revision;$('editor').hidden=true;msg('Loading inspection...');
+ try{
+ const result=await request('/missing-components?preview=true&inspection='+encodeURIComponent(id));
+ if(v!==revision)return;
+ if(!result.findings.length)return msg('No standalone missing regions found.');
+ const im=new Image();im.src=result.image;await im.decode();if(v!==revision)return;
+ data=result;picture=im;$('region').replaceChildren(...data.findings.map(f=>new Option(f.finding_id+' / missing part',f.finding_id)));
+ $('editor').hidden=false;render()
+ }catch(e){if(v===revision)msg(e.message)}
+}
+$('load').onsubmit=e=>{e.preventDefault();load()};$('region').onchange=render;$('mask').onchange=draw;
+$('path').oninput=()=>{revision++;$('editor').hidden=true;msg('')};
+$('save').onclick=async()=>{
+ const v=revision,row=current(),names=[...$('choices').querySelectorAll('input:checked')].map(b=>b.value);
+ if(!names.length)return msg('Select at least one component.');
+ $('save').disabled=true;$('region').disabled=true;$('choices').inert=true;
+ try{
+ const reply=await request('/missing-components',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({inspection:data.inspection,finding_id:row.finding_id,names,expected_names:row.missing_parts})});
+ if(v===revision){row.missing_parts=reply.missing_parts;msg('Saved to MinIO / '+row.missing_parts.join(', '))}
+ }catch(e){if(v===revision)msg(e.message)}finally{$('save').disabled=false;$('region').disabled=false;$('choices').inert=false}
+};
+$('path').value=new URLSearchParams(location.search).get('inspection')||'';if($('path').value)load()
+</script></html>

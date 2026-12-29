@@ -125,6 +125,8 @@ class InspectionArchive:
             fid = finding["id"]
             pid = finding["assignment"]["part_id"]
             data = {"label": finding["damage_type"], "part": f"parts/{pid}.json" if pid else None}
+            if finding.get("ownership_state") == "provisional":
+                data["provisional"] = finding["candidate_part_ids"]
             self.objects.put(f"{prefix}/damage/{fid}.json",
                              segment_json(data, layers[fid]["damage"]), "application/json")
 
@@ -172,6 +174,118 @@ class InspectionArchive:
         row = self.repo.archive_status(record.inspection_id)
         expected = object_prefix(record) + "/image.png"
         return expected if row and row["manifest_key"] == expected else None
+
+    def _reviewed_aliases(self, prefix, snapshot, possible):
+        """Trust a saved merge only for the same two raw masks and matching damage."""
+        local, masks = snapshot["local"], snapshot["part_masks"]
+        parts = {p["id"]:p for p in local["parts"]}
+        for old, candidates in possible.items():
+            row = json.loads(self.objects.get(prefix + f"parts/{old}.json"))
+            target = next((k for k in candidates if row.get("merged_into") == f"parts/{k}.json"), None)
+            if target is None or target not in masks or row["segment"] != pixel_spans(masks[old]):
+                continue
+            winner = json.loads(self.objects.get(prefix + row["merged_into"]))
+            if winner.get("merged_into") or winner["segment"] != pixel_spans(masks[target]):
+                continue
+            overlay = unpack(masks[target])
+            if 10 * int(np.count_nonzero(overlay & unpack(masks[old]))) < 9 * max(
+                    masks[old]["area"], masks[target]["area"]):
+                continue
+            linked = [f for f in local["findings"] if f["assignment"]["part_id"] == old]
+            redirects = []
+            for f in linked:
+                saved = json.loads(self.objects.get(prefix + "damage/" + f["id"] + ".json"))
+                layer = snapshot["layers"][f["id"]]
+                if (saved.get("part") != row["merged_into"] or saved.get("label") != f["damage_type"]
+                        or saved.get("segment") != pixel_spans(layer["damage"])):
+                    break
+                redirects.append((f,layer,saved.get("duplicate_of")))
+            if len(redirects) != len(linked):
+                continue
+            duplicates = set()
+            for f, layer, other in redirects:
+                if other and any(t["id"] == other and t["assignment"]["part_id"] == target
+                                 and t["damage_type"] == f["damage_type"]
+                                 and snapshot["layers"][other]["damage"] == layer["damage"]
+                                 for t in local["findings"]):
+                    duplicates.add(f["id"])
+                    continue
+                intersection = unpack(layer["damage"]) & overlay
+                layer.update(part=masks[target], intersection=pack(intersection) if intersection.any() else None)
+                f["assignment"].update(part_id=target, name=parts[target]["name"], side=parts[target]["side"],
+                                       share=int(intersection.sum()) / layer["damage"]["area"])
+                f["reason"] = "Duplicate panel merged in assessment"
+            if duplicates:
+                local["findings"] = [f for f in local["findings"] if f["id"] not in duplicates]
+                for fid in duplicates:
+                    snapshot["layers"].pop(fid)
+                for key in ("unassigned","review_queue"):
+                    if key in local:
+                        local[key] = [fid for fid in local[key] if fid not in duplicates]
+            local["parts"] = [p for p in local["parts"] if p["id"] != old]
+            masks.pop(old)
+
+    @staticmethod
+    def _possible_aliases(snapshot):
+        # Cheap bounds check first. Avoid extra object reads for unrelated panels.
+        masks = snapshot.get("part_masks", {})
+        linked = {f["assignment"]["part_id"] for f in snapshot["local"]["findings"]}
+        candidates = {}
+        for old, a in masks.items():
+            if old not in linked or not a:
+                continue
+            x,y,w,h = a["box"]
+            for other,b in masks.items():
+                if not b or other == old:
+                    continue
+                larger = max(a["area"], b["area"])
+                if 10*min(a["area"], b["area"]) < 9*larger:
+                    continue
+                i,j,u,v = b["box"]
+                area = max(0,min(x+w,i+u)-max(x,i))*max(0,min(y+h,j+v)-max(y,j))
+                if 10*area >= 9*larger and 10*int(np.count_nonzero(unpack(a)&unpack(b))) >= 9*larger:
+                    candidates.setdefault(old, []).append(other)
+        return candidates
+
+    def apply_reviewed_parts(self, record, snapshot):
+        """Reflect validated assessment links without changing the saved model evidence."""
+        pending = [f for f in snapshot["local"]["findings"] if f.get("ownership_state") == "provisional"]
+        possible = self._possible_aliases(snapshot)
+        if not pending and not possible:
+            return
+        key = self.image_key(record)
+        if key is None:
+            return
+        prefix = key.removesuffix("image.png")
+        parts = {p["id"]:p for p in snapshot["local"]["parts"]}
+        for f in pending:
+            layer = snapshot["layers"][f["id"]]
+            try:
+                row = json.loads(self.objects.get(prefix + "damage/" + f["id"] + ".json"))
+                if not row.get("reviewed_part") or row["label"] != f["damage_type"]:
+                    continue
+                pid = next((k for k in f["candidate_part_ids"] if row["part"] == f"parts/{k}.json"), None)
+                if pid is None or row["segment"] != pixel_spans(layer["damage"]):
+                    continue
+                packed = snapshot["part_masks"][pid]
+                archived = json.loads(self.objects.get(prefix + row["part"]))
+                if archived["segment"] != pixel_spans(packed):
+                    continue
+                intersection = unpack(layer["damage"]) & unpack(packed)
+                layer.update(part=packed, intersection=pack(intersection) if intersection.any() else None)
+                f["assignment"].update(part_id=pid, name=parts[pid]["name"], side=parts[pid]["side"],
+                                       share=int(intersection.sum()) / layer["damage"]["area"])
+                f.update(ownership_state="reviewed", reason="Part corrected during visual assessment")
+            except Exception as exc:
+                LOG.warning("Using local part for %s (%s)", f["id"], type(exc).__name__)
+                break
+
+
+        if possible:
+            try:
+                self._reviewed_aliases(prefix, snapshot, possible)
+            except Exception as exc:
+                LOG.warning("Cannot load reviewed panel aliases (%s)", type(exc).__name__)
 
     def manifest(self, record):
         image_key = self.image_key(record)

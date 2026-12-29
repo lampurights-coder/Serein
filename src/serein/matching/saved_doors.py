@@ -28,6 +28,8 @@ def repair_saved_panels(snapshot, families, expected_reason):
 
     evidence = [e for e in snapshot["evidence"] if e["source_role"].startswith("parts_")]
     by_id = {e["id"]: e for e in evidence}
+    masks = snapshot.get("part_masks", {})
+    fused = families == FENDER_FAMILIES and all(p["id"] in masks for p in local["parts"])
     reconstructed = []
     summaries = []
     for part in panels:
@@ -53,6 +55,8 @@ def repair_saved_panels(snapshot, families, expected_reason):
             for observation in candidates:
                 if observation["source_role"] == "parts_yolo":
                     outline |= unpack(observation["binary_mask"])
+        if fused:
+            outline = unpack(masks[part["id"]])
         reconstructed.append((best["source_role"], label, best["full_score"], outline))
         summaries.append(part)
 
@@ -64,17 +68,16 @@ def repair_saved_panels(snapshot, families, expected_reason):
         (part | {"id": summary["id"]}, raw[3])
         for part, summary, raw in zip(geometry, summaries, reconstructed)
     ]
+    # Match fresh inspections against retained panels. A rejected raw
+    # proposal can veto a valid owner only in legacy data without fused masks.
+    others = ([masks[p["id"]] for p in local["parts"] if p["name"] not in families]
+              if fused else [e["binary_mask"] for e in evidence
+                             if part_family(e["native_class"])[0] not in families])
     repaired = set()
     for finding in unresolved:
         layers = snapshot["layers"][finding["id"]]
         damage = unpack(layers["damage"])
-        # Old reports only saved raw observations. Do not ignore a third
-        # competing panel (for example glass nested in both panel masks).
-        if any(
-            part_family(e["native_class"])[0] not in families
-            and (unpack(e["binary_mask"]) & damage).sum() >= 0.15 * damage.sum()
-            for e in evidence
-        ):
+        if any((unpack(mask) & damage).sum() >= 0.15 * damage.sum() for mask in others):
             continue
         owners = assign(damage, panel_masks, threshold=0.15)
         if len(owners) != 1:

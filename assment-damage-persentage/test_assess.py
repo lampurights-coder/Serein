@@ -72,10 +72,9 @@ def test_no_retry_or_rebill(tmp_path):
 def test_timeout(tmp_path):
     def timeout(*args):
         raise TimeoutError
-    with pytest.raises(TimeoutError):
-        assess(tmp_path,"test/",sample(),[],"key",timeout)
-    with pytest.raises(RuntimeError):
-        assess(tmp_path,"test/",sample(),[],"key",timeout)
+    result = assess(tmp_path,"test/",sample(),[],"key",timeout)
+    assert result["fallback"] == "network"
+    assert assess(tmp_path,"test/",sample(),[],"key",timeout) == result
 
 
 def test_invalid_mask():
@@ -305,3 +304,101 @@ def test_normal_damage_keeps_existing_response_contract():
     body = request_body(sample(), [], route="openai")
     props = body["text"]["format"]["schema"]["properties"]["rows"]["items"]["properties"]
     assert set(props) == {"id", "label", "points", "reason"}
+
+
+@pytest.mark.parametrize("reply,expected", [
+    ('{"rows":[]}', 'Missing P1'),
+    ('{"rows":[{"id":"P18"}]}', 'Unexpected P18'),
+    ('{"rows":[{"id":"P1","label":"hood","points":null}]}', 'rear bumper'),
+    (json.dumps({"rows":[row(count=31)]}), 'count'),
+    ('{"rows":', 'Invalid JSON'),
+])
+def test_private_rejection_history(tmp_path, reply, expected):
+    import diagnostics
+    calls = []
+    def respond(body, key, request_id):
+        calls.append(request_id)
+        text = reply if len(calls)==1 else json.dumps({"rows":[row()]})
+        return dict(status="completed", usage={"output_tokens":88}, output=[dict(type="message",
+                    content=[dict(type="output_text",text=text)])])
+    args = (tmp_path, "test/", sample(), [], "private-test-key", respond)
+    with pytest.raises(ValueError):
+        assess(*args)
+    failure=tmp_path/"failure.json"
+    assert failure.stat().st_mode & 0o777 == 0o600
+    assert json.loads(failure.read_text())["reply"] == reply
+    assert "private-test-key" not in failure.read_text()
+    item, = diagnostics.history(tmp_path)
+    assert expected in item["reason"] and item["tokens"] == 88
+    assert "reply" not in item and len(calls)==1
+    assert assess(*args, retry=True)["recommendations"]
+    assert len(calls)==2 and not failure.exists()
+    assert diagnostics.history(tmp_path)==[item]
+
+
+def test_provider_failure_never_logs_exception_body(tmp_path):
+    import diagnostics
+    def fail(*args):
+        raise RuntimeError("secret-error-detail")
+    with pytest.raises(RuntimeError):
+        assess(tmp_path, "test/", sample(), [], "private-test-key", fail)
+    assert diagnostics.history(tmp_path)[0]["stage"]=="Contact provider"
+    assert "secret-error-detail" not in (tmp_path/"failure.json").read_text()
+
+
+def test_074075_automatic_headlight_echo():
+    data = sample()
+    data["automatic"] = [dict(id="P18", label="right headlight", findings={"F26":"broken headlight"})]
+    echo = dict(id="P18", label="right headlight", reason="Automatic", points=None)
+    expected = decide(data, [row()])
+    assert decide(data, [row(), echo]) == expected
+    assert expected[0]["action"] == "replace"
+    for bad in ([echo], [row(), echo, echo], [row(), dict(echo, id="P99")],
+                [row(), dict(echo, label="hood")], [row(), dict(echo, points=row()["points"])],
+                [row(), dict(echo, dislocated_part_id="P1")], [row(), row()]):
+        with pytest.raises(ValueError):
+            decide(data, bad)
+
+
+def test_local_fallback_boundary():
+    from assess import local_report
+    data = sample()
+    t = data["targets"][0]
+    t.update(visible_pixels=100, affected_pixels=5, full_area_points=False,
+             findings={"F1":"dent","F2":"scratch","F3":"paint damage"})
+    def score():
+        return local_report("test/",data,"network")["recommendations"][0]
+    assert (score()["total"], score()["action"]) == (45, "repair")
+    t["findings"]["F4"] = "dislocation"
+    assert (score()["total"], score()["action"]) == (55, "replace")
+    t.update(affected_pixels=20, full_area_points=True)
+    assert score()["total"] == 100
+
+
+def test_token_limit_fallback(tmp_path):
+    def truncated(*args):
+        return dict(status="incomplete", incomplete_details={"reason":"max_output_tokens"},
+                    usage={"output_tokens":500})
+    report = assess(tmp_path, "test/", sample(), [], "key", truncated)
+    assert report["fallback"] == "token_limit"
+    assert report["receipt"]["usage"]["output_tokens"] == 500
+
+
+def test_missing_names_only(monkeypatch):
+    import assess as engine
+    image = Image.new("RGB",(100,100))
+    damage = {"F1":dict(label="missing part",part=None,segment=[[10,10,20]])}
+    monkeypatch.setattr(engine,"load_archive",lambda src:(src,image,{},damage))
+    data,_ = prepare(image,{},damage)
+    answer = dict(id="F1",label="grille",additional_missing=["fog lamp","grille"])
+    report = {"recommendations":[dict(id="F1", findings={"F1":"missing part"})]}
+    old,new = engine.missing_updates("test/",data,[answer],report)["F1"]
+    assert new == dict(old,missing_parts=["grille","fog lamp"])
+    assert report["recommendations"][0]["missing_parts"] == new["missing_parts"]
+    for bad in [dict(answer,additional_missing=["fiction"]),dict(answer,label="unknown")]:
+        with pytest.raises(ValueError):
+            engine.missing_updates("test/",data,[bad],report)
+    data,_ = prepare(image,{},{"F1":new})
+    result = engine.local_report("test/",data,"network")["recommendations"][0]
+    assert result["missing_parts"] == new["missing_parts"] and result["action"]=="replace"
+    assert not engine.missing_updates("test/",data,[dict(answer,label="unknown",additional_missing=[])],report)

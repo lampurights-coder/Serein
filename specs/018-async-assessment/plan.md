@@ -1,0 +1,2 @@
+# Plan
+Use one Rust Tokio service with bounded admission, per-inspection exclusion, asynchronous HTTP and atomic per-request files. Reuse Python mask preparation and scoring via isolated processes. Compare corrected identities with scoring inputs before accepting results. Track in-flight work, latency, failures and completions separately for simulation and live traffic. Exercise real archive reads with local provider fixtures and prove overlapping HTTP calls. Verify the required photo regressions before deployment.
