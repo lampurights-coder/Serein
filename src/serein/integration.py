@@ -113,6 +113,7 @@ def register(app, root, engine, storage, luna, predict, assemble, telemetry, *, 
             lan_guests=True,
             archive=archive,
             local_only=local_only,
+            concurrent_inspections=getattr(engine, "concurrent_inspections", False) is True,
         )
     )
     app.add_api_route(

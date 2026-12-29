@@ -23,6 +23,7 @@ def upload(path):
 async def test_parallel(session):
     """Four first attempts must succeed, even while the worker is occupied."""
     assert len(images) >= 8, "Use the 12-photo validation directory"
+    archives = set()
     async with httpx.AsyncClient(
         base_url=host, trust_env=False, timeout=40,
         headers={"Origin": host, "X-Serein-CSRF": session.headers["X-Serein-CSRF"]},
@@ -52,6 +53,7 @@ async def test_parallel(session):
                 else:
                     inspection = report["inspection_id"]
                     ids.add(inspection)
+                    archives.add(inspection)
                     saved = await client.get(f"/v3/inspections/{inspection}/baseline")
                     assert saved.status_code == 200
                     report = saved.json()
@@ -69,6 +71,29 @@ async def test_parallel(session):
             if result.status_code != 200:
                 assert result.status_code == 429 and result.headers["Retry-After"] == "1"
         assert (await client.post("/car-part", files=upload(images[0]))).status_code == 200
+
+    return archives
+
+
+def check_archives(client, inspections, bucket):
+    # One background writer publishes many JSON objects per image on the HDD.
+    # Check every accepted job independently of the HTTP inference deadline.
+    start = time.monotonic()
+    pending = set(inspections)
+    while pending:
+        for iid in tuple(pending):
+            r = client.get(f"/v3/inspections/{iid}/archive")
+            assert r.status_code == 200, (iid, r.status_code)
+            row = r.json()
+            assert row["bucket"] == bucket and row["status"] in ("queued", "complete"), row
+            if row["status"] == "complete":
+                assert row["image_key"].endswith(f"/{iid}/image.png")
+                pending.remove(iid)
+        elapsed = time.monotonic() - start
+        assert elapsed < 120, ("MinIO jobs still pending", pending)
+        if pending:
+            time.sleep(1)
+    print(f"All {len(inspections)} archives complete after {elapsed:.1f} s polling")
 
 
 def verify(client, bucket):
@@ -120,20 +145,16 @@ def verify(client, bucket):
         assert r.status_code == 200 and r.headers["content-type"] == "image/jpeg"
         Image.open(io.BytesIO(r.content)).verify()
     print("invalid JPEG, settings, origin and size rejected; both overlay JPEGs OK")
-    asyncio.run(test_parallel(client))
+    archives = asyncio.run(test_parallel(client))
+    assert len(archives) == 8
     photo = Path("photos/040493.jpg")
     r = client.post("/merge-car-damage-part", files=upload(photo))
     assert r.status_code in (200, 202), r.status_code
     receipt = r.json()
     assert receipt["minio_path"].startswith("s3://" + bucket + "/")
-    for _ in range(35):
-        if receipt["archive_status"] == "complete":
-            break
-        time.sleep(0.3)
-        receipt["archive_status"] = client.get(receipt["archive_status_url"]).json()[
-            "status"
-        ]
-    assert receipt["archive_status"] == "complete"
+    assert receipt["inspection_id"] in archives
+    check_archives(client, archives, bucket)
+    assert client.get(receipt["archive_status_url"]).json()["status"] == "complete"
     base = "/v3/inspections/" + receipt["inspection_id"]
     assert client.get(receipt["dashboard_url"]).status_code == 200
     assert client.get(base).status_code == 200

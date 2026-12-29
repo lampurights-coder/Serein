@@ -21,6 +21,7 @@ services:
     gpus: all
     environment:
       HOME: /tmp
+      SEREIN_OVERLAP: ${SEREIN_OVERLAP:-1}
       SEREIN_CUDA_RESIZE: ${SEREIN_CUDA_RESIZE:-1}
       SEREIN_EXTRA_GRAPHS: ${SEREIN_EXTRA_GRAPHS:-1}
       CUDA_CACHE_PATH: /tmp/cuda

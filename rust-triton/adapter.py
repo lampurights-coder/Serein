@@ -5,6 +5,8 @@ The request always uses its own prediction, even when another upload starts.
 """
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import ContextVar, copy_context
 import hashlib
 import importlib.util
 import io
@@ -36,6 +38,8 @@ def call(method, *args):
     try:
         return method(*args)
     except RuntimeError as exc:
+        if str(exc) == "GPU queue wait timed out":
+            raise HTTPException(503, str(exc), headers={"Retry-After": "1"}) from exc
         print("GPU RPC:", str(exc), file=sys.stderr, flush=True)
         raise HTTPException(503, "Triton is unavailable") from exc
 
@@ -53,9 +57,15 @@ resize_count = Gauge(
 )
 
 
+paired = Gauge("serein_dual_stream_frames", "Damage turns with SAM and Swin on independent streams")
+overlap = Gauge("serein_dual_stream_enabled", "Swin side stream available")
+
+
 def metadata():
     data = json.loads(call(inference.metadata))
     resize_active.set(int(data["cuda_resize"]))
+    paired.set(data.get("side_count", 0))
+    overlap.set(int(data.get("overlap", False)))
     graphs_active.set(int(data["extra_graphs"]))
     for model in ("yolo", "swin"):
         resize_count.labels(model).set(data["resize_count"][model])
@@ -145,17 +155,22 @@ def arrays(info, data, im):
 def evidence(info, data, im, pending):
     ready, yolo = arrays(info, data, im)
 
-    def await_damage(key):
+    def finish_stages():
         nonlocal pending
-        if pending is not None:
-            raw, packed = call(pending.finish)
-            pending = None
-            damage = json.loads(raw)
-            decoded, _ = arrays(damage, packed, im)
-            ready.update(swin=decoded["swin"], damage=decoded["damage"])
-            info["timing"].update(damage["timing"])
-            obj.swin.net.last_canvas = damage["canvas"]
-            first, second = info["gpu"], damage["gpu"]
+        if pending is None:
+            return
+        results = call(pending.finish)
+        pending = None
+        for raw, packed in results:
+            stage = json.loads(raw)
+            decoded, boxes = arrays(stage, packed, im)
+            if "yolo" in stage["timing"]:
+                yolo.extend(boxes)
+            else:
+                ready.update(swin=decoded["swin"], damage=decoded["damage"])
+                obj.swin.net.last_canvas = stage["canvas"]
+            info["timing"].update(stage["timing"])
+            first, second = info["gpu"], stage["gpu"]
             for k in ("peak_device_bytes", "peak_process_bytes"):
                 first[k] = max(
                     (v for v in (first[k], second[k]) if v is not None), default=None
@@ -163,6 +178,9 @@ def evidence(info, data, im, pending):
             first["samples"] += second["samples"]
             values = [first["energy_j"], second["energy_j"]]
             first["energy_j"] = sum(values) if None not in values else None
+
+    def await_damage(key):
+        finish_stages()
         return ready[key]
 
     def specialist(cls, key):
@@ -179,6 +197,8 @@ def evidence(info, data, im, pending):
     obj.swin = specialist(SwinSpecialist, "swin")
     obj.damage = specialist(Damage, "damage")
     obj.fusion = fusion
+    if 'yolo' not in info['timing']:
+        finish_stages()
     return obj
 
 
@@ -207,7 +227,7 @@ def predict(
     ):
         raise HTTPException(422, "Choose a valid JPEG, PNG or WebP photo.")
     first = json.loads(
-        call(inference.preflight, img.tobytes(), img.width, img.height, force, rotation)
+        call(inference.preflight, img.tobytes(), img.width, img.height, force, rotation, request_meter.get())
     )
     gate = first["gate"]
     if gate.get("noncar"):
@@ -248,8 +268,10 @@ def predict(
                 adaptive=adaptive,
                 force=force,
                 with_damage=damage,
+                split_parts=meta.get("split_parts", False),
             )
         ),
+        request_meter.get(),
     )
     info = json.loads(metadata_json)
     rpc_ms = 1000 * (time.perf_counter() - tx)
@@ -284,7 +306,7 @@ def predict(
         sam=times["sam"],
         yolo=times["yolo"],
         grpc_parts=round(rpc_ms, 2),
-        damage=times.get("swin", 0) + times.get("damage", 0),
+        damage=times.get("pair_ms", times.get("swin", 0) + times.get("damage", 0)),
     )
     if damage:
         for name, key in [("damage", "swin"), ("sam_damage", "damage")]:
@@ -294,6 +316,22 @@ def predict(
     return result
 
 
+# Only this adapter has Rust admission and a GPU turn per RPC. Ordinary
+# Python deployments keep their single resident worker and lock.
+request_meter = ContextVar("serein_gpu_wait")
+
+
+class InspectionPool(ThreadPoolExecutor):
+    def submit(self, fn, /, *args, **kwargs):
+        return super().submit(copy_context().run, fn, *args, **kwargs)
+
+
+capacity = inference.capacity()
+worker.pool.shutdown()
+worker.pool = InspectionPool(max_workers=capacity)
+worker.lock = asyncio.Semaphore(capacity)
+worker.concurrent_inspections = True
+inspections.pending = asyncio.Semaphore(capacity)
 worker.setup = setup
 inspections.predict = predict
 from serein.app import app
@@ -316,7 +354,8 @@ def stop():
     thread.join(3)
 
 
-async def invoke(method, path, query, client, port, headers, data):
+async def invoke(method, path, query, client, port, headers, data, meter):
+    request_meter.set(meter)
     response = {}
     chunks = []
     received = False

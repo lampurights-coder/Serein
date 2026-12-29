@@ -68,18 +68,13 @@ async fn handle(ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request<Body>) 
     let path = head.uri.path().to_owned();
     let metrics = path == "/metrics";
     let health = path == "/health";
-    let turn = match admission {
-        Some(ticket) => match ticket.wait(MAX_QUEUE_WAIT).await {
-            Ok(turn) => Some(turn),
-            Err(busy) => return busy.response(),
-        },
-        None => None,
-    };
-    let wait_ms = turn.as_ref().map(|turn| turn.wait.as_millis() as u64);
+    let meter = admission
+        .as_ref()
+        .map(|_| engine::WaitMeter::new(INSPECTIONS.start()));
+    let request_meter = meter.clone();
     let answer = tokio::task::spawn_blocking(move || {
-        // A disconnected HTTP caller cannot cancel an already running bridge call.
-        // Keep the permit with the work until the bridge has finished.
-        let _turn = turn;
+        // Admission is held even when a caller disconnects during dispatch.
+        let _ticket = admission;
         Python::attach(|py| -> PyResult<Reply> {
             let headers: Vec<_> = head
                 .headers
@@ -101,6 +96,7 @@ async fn handle(ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request<Body>) 
                     peer.port(),
                     headers,
                     PyBytes::new(py, &data),
+                    request_meter,
                 ))?
                 .extract()
         })
@@ -119,8 +115,8 @@ async fn handle(ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request<Body>) 
         }
     };
     let mut response = Response::builder().status(status);
-    if let Some(ms) = wait_ms {
-        response = response.header("x-serein-queue-ms", ms);
+    if let Some(meter) = meter {
+        response = response.header("x-serein-queue-ms", meter.ms());
     }
     for (k, v) in headers {
         if k != b"content-length" && k != b"transfer-encoding" && k != b"connection" {

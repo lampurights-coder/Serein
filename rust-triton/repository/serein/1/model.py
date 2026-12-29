@@ -98,10 +98,43 @@ class TritonPythonModel:
                 self.resize.yolo_predict(self.yolo, rgb, 0.30)
                 self.resize.swin_predict(self.swin, rgb, img, 0.30)
         torch.cuda.synchronize()
+        # Keep one engine set. Only the independent Swin graph runs on the
+        # side stream. The SAM bindings retain their original stream.
+        self.side = None
+        self.side_count = 0
+        if self.cuda_resize and self.extra_graphs and os.getenv("SEREIN_OVERLAP", "1") == "1":
+            self.side = torch.cuda.Stream()
+            self.host = torch.empty(2048 * 2048 * 3, dtype=torch.uint8, pin_memory=True)
+            self.events = [torch.cuda.Event(enable_timing=True) for _ in range(2)]
         print(
             f"Serein ready, CUDA resize={self.cuda_resize}, extra graphs={self.extra_graphs}",
             flush=True,
         )
+
+    def damage_pair(self, frame, im, conf, timings):
+        # Submit the Swin graph asynchronously, then run SAM while it is
+        # in flight. Drain on errors too: fixed bindings are reused next turn.
+        begin, end = self.events
+        host = self.host[:frame.size].view(frame.shape)
+        host.copy_(torch.from_numpy(frame))
+        try:
+            with torch.cuda.stream(self.side):
+                begin.record()
+                rgb = host.to("cuda", non_blocking=True)
+                finish = self.resize.enqueue_swin(self.swin, rgb, im, conf)
+                end.record()
+            start = time.perf_counter()
+            damage = self.damage.predict(im, conf)
+            timings["damage"] = elapsed(start)
+            with torch.cuda.stream(self.side):
+                end.synchronize()
+                start = time.perf_counter()
+                swin = finish()
+                timings["swin"] = round(begin.elapsed_time(end) + elapsed(start), 3)
+        finally:
+            self.side.synchronize()
+        self.side_count += 1
+        return (("swin", swin), ("damage", damage))
 
     def run(self, pixels, options, packs):
         op = options["op"]
@@ -115,6 +148,9 @@ class TritonPythonModel:
                 live=read(),
                 cuda_resize=self.cuda_resize,
                 extra_graphs=self.extra_graphs,
+                split_parts=True,
+                overlap=self.side is not None,
+                side_count=self.side_count,
                 resize_count=self.resize_count,
             )
         if op in ("vehicle", "orientation"):
@@ -141,7 +177,7 @@ class TritonPythonModel:
                 similarity=round(float(scores[i]), 4),
                 ms=elapsed(start),
             )
-        if op not in ("segment", "damage"):
+        if op not in ("segment", "sam", "yolo", "damage"):
             raise ValueError("unknown operation")
         h, w = options["height"], options["width"]
         pc, dc = options["parts"], options["damage"]
@@ -151,18 +187,30 @@ class TritonPythonModel:
             raise ValueError("invalid tensor or threshold")
         frame = pixels.reshape(h, w, 3)
         im = Image.fromarray(frame)
-        # One upload per stage. Parts and damage are independent RPCs.
-        rgb = torch.from_numpy(frame).to("cuda") if self.cuda_resize else None
+        pair = op == "damage" and self.side is not None
+        upload = self.cuda_resize and op != "sam" and not pair
+        rgb = torch.from_numpy(frame).to("cuda") if upload else None
         adaptive = options["adaptive"]
         if adaptive not in ("balanced", "speed", "off"):
             raise ValueError("invalid prompt route")
         self.sam.enabled = adaptive if adaptive != "off" else False
         self.sam.closeup = options["force"]
         rows, timings = [], {}
-        nets = [("sam", self.sam, pc), ("yolo", self.yolo, pc)]
-        if op == "damage":
+        nets = []
+        if op in ("sam", "segment"):
+            nets.append(("sam", self.sam, pc))
+        if op in ("yolo", "segment"):
+            nets.append(("yolo", self.yolo, pc))
+        if op == "damage" and not pair:
             nets = [("swin", self.swin, dc), ("damage", self.damage, dc)]
         with Peak() as peak:
+            if pair:
+                start = time.perf_counter()
+                preds = self.damage_pair(frame, im, dc, timings)
+                timings["pair_ms"] = elapsed(start)
+                for tag, pred in preds:
+                    encode(rows, packs, tag, pred)
+                self.resize_count["swin"] += 1
             for tag, net, conf in nets:
                 start = time.perf_counter()
                 if self.cuda_resize and tag == "yolo":
@@ -176,7 +224,7 @@ class TritonPythonModel:
                 if self.cuda_resize and tag in self.resize_count:
                     self.resize_count[tag] += 1
         return dict(
-            view=self.sam.last if op == "segment" else None,
+            view=self.sam.last if op in ("segment", "sam") else None,
             masks=rows,
             gpu=peak.result(),
             timing=timings,

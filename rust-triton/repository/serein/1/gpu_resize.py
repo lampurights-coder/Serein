@@ -93,12 +93,16 @@ def swin_input(x, im, canvas):
     return out, (h, w)
 
 
-def swin_predict(net, rgb, image, threshold):
+def enqueue_swin(net, rgb, image, threshold):
     canvas = canvas_for(image, net.engines)
     net.last_canvas = canvas
     prepared, crop = swin_input(rgb, image, canvas)
     raw = net.engines[canvas]({"image": prepared})
-    return decode(raw, canvas, crop, image.size, threshold)
+    return lambda: decode(raw, canvas, crop, image.size, threshold)
+
+
+def swin_predict(net, rgb, image, threshold):
+    return enqueue_swin(net, rgb, image, threshold)()
 
 
 def yolo_predict(self, rgb, threshold):

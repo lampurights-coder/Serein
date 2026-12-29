@@ -6,6 +6,7 @@ import json
 from pathlib import PurePosixPath
 from typing import Literal
 from uuid import uuid4
+from weakref import WeakValueDictionary
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.exceptions import RequestValidationError
@@ -87,9 +88,15 @@ class ComparisonRoute(APIRoute):
         return with_safe_errors
 
 
-def make_router(repository, access, predictor, versions, workflow=None, *, lan_guests=False, archive=None, local_only=False):
+def make_router(
+    repository, access, predictor, versions, workflow=None, *,
+    lan_guests=False, archive=None, local_only=False, concurrent_inspections=False,
+):
     router = APIRouter(prefix="/v3", tags=["Comparison"], route_class=ComparisonRoute)
     local_slot = asyncio.Lock()
+    # Hold a strong reference only while an upload is running or waiting.
+    # A duplicate must see the first save before consulting the cache again.
+    in_flight = WeakValueDictionary()
     if local_only:
         versions = {**versions, "vacancy_remainder": 1}
 
@@ -227,9 +234,16 @@ def make_router(repository, access, predictor, versions, workflow=None, *, lan_g
         checksum, record = await asyncio.to_thread(lookup)
         existing = record is not None
         if record is None:
-            if local_slot.locked():
+            slot = local_slot
+            if concurrent_inspections:
+                slot = in_flight.setdefault((owner, checksum, settings_json), asyncio.Lock())
+            elif slot.locked():
                 raise error(429, "local_busy", "Another inspection is running")
-            async with local_slot:
+            async with slot:
+                if concurrent_inspections:
+                    cached = await asyncio.to_thread(repository.matching, owner, checksum, settings_json)
+                    if cached is not None:
+                        return cached, True
                 await asyncio.to_thread(reserve)
                 name = PurePosixPath((file.filename or "photo").replace(chr(92), "/")).name[:160]
                 baseline, snapshot, upright = await predictor(content, name, settings)

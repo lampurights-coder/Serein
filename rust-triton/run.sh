@@ -41,7 +41,7 @@ case "${1:-ps}" in
     logs) dc logs --tail 60 ;;
     metrics)
         curl -fsS --noproxy '*' --max-time 8 "http://$SEREIN_LISTEN/metrics" |
-            grep -E '^serein_(cuda_resize_|extra_graphs_|triton_)'
+            grep -E '^serein_(cuda_resize_|extra_graphs_|triton_|inference_|dual_stream_)'
         ;;
     kernels|graphs)
         photos=$(realpath "${2:?Provide the directory of 12 test JPEGs}")
