@@ -20,6 +20,11 @@ __pycache__/
 !/.gitignore
 !/docker-compose.yml
 !/assessment-async/run.sh
+!/assessment-async/build.sh
+!/assessment-async/Cargo.toml
+!/assessment-async/Cargo.lock
+!/assessment-async/Dockerfile
+!/assessment-async/settings.example
 
 !/pyproject.toml
 !/config/*.yaml

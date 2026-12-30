@@ -2,7 +2,11 @@
 
 The root docker-compose.yml defines the assessment service and its MinIO dependency. The local run.sh scopes lifecycle commands to assessment. Host networking on Linux reaches the existing local MinIO service. Prometheus scrapes loopback every five seconds. No GPU or main Serein API is required. It has no browser UI. The existing assessment viewer is separate.
 
-Run on the 3090 from /home/talie/arshia/Serein/assessment-async
+Run these commands in the checkout's `assessment-async` directory on the 3090.
+The build uses the scoring code and prompt from the same checkout.
+For a fresh installation, copy `settings.example` to `.env` and fill in the
+private settings. A checkout using `SEREIN_RUNTIME_DIR` reads the existing
+`assessment-async/.env` there instead.
 
     bash build.sh    # rebuild after assessment source changes only
     bash run.sh up -d
