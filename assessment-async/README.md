@@ -1,6 +1,6 @@
 # Asynchronous Serein assessment
 
-Only the assessment service runs in this Compose project. Host networking on Linux reaches the existing local MinIO service. Prometheus scrapes loopback every five seconds. No GPU or main Serein API is required. It has no browser UI. The existing assessment viewer is separate.
+The root docker-compose.yml defines the assessment service and its MinIO dependency. The local run.sh scopes lifecycle commands to assessment. Host networking on Linux reaches the existing local MinIO service. Prometheus scrapes loopback every five seconds. No GPU or main Serein API is required. It has no browser UI. The existing assessment viewer is separate.
 
 Run on the 3090 from /home/talie/arshia/Serein/assessment-async
 

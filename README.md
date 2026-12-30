@@ -1,8 +1,36 @@
 # Serein
 
-Open http://192.168.10.10:8765/serein for the inspector and /docs for the API.
+Open the [LAN inspector](http://192.168.10.10:8765/serein/compare) or [assessment dashboard](http://192.168.10.10:18776/).
 This is a private LAN app. The allowed clients are configured in src/serein/api/guard.py.
 History is shared by all of those clients. Do not expose it on the internet.
+
+## Start and stop Docker on the 3090
+
+Sign in as `talie`. The root [docker-compose.yml](docker-compose.yml) owns all five containers.
+
+```bash
+cd /home/talie/arshia/Serein
+docker compose up -d
+docker compose ps
+```
+
+Run `docker compose down` in that directory to stop and remove the five containers. Run `docker compose up -d` to recreate them. These commands preserve the bind-mounted data and local images. For a temporary pause, `docker compose stop` keeps the stopped containers. To wait for all health checks when starting, use `docker compose up -d --wait`.
+
+| Service | Local address | Purpose |
+|---|---|---|
+| triton | 127.0.0.1:18081 | NVIDIA Triton gRPC with read-only engine mounts |
+| api | 127.0.0.1:18765 | Rust API and comparison UI |
+| assessment | 127.0.0.1:8777 | Rust assessment service |
+| minio | 127.0.0.1:19100 and 19101 | Inspection storage and console |
+| prometheus | 127.0.0.1:9090 | Metrics and target health |
+
+Run `docker compose logs --tail 50 api triton` for inference diagnostics. The API waits for the Serein model and MinIO. Assessment waits for MinIO.
+
+Use the existing 3090 images, Python and TensorRT libraries, engine paths and mounted HDD. The manifest requires the private files `~/.config/serein/comparison.env`, `~/.config/serein/minio.env` and `assessment-async/.env`. Keep them outside Git. Use `docker compose config --quiet` to validate without printing resolved secrets. Missing bind sources cause startup to fail so an unmounted disk cannot silently become a new empty archive.
+
+The MinIO archive lives under `/talie-hdd/00/tasks/ardalan/exports/Serein/inspection-archive`. Reports use `~/.local/share/serein-async`, Rust inspection history uses `~/.local/share/serein-triton` and Prometheus uses `data/metrics`. The model files stay in place.
+
+The existing LAN inspector on 8765, assessment viewer on 8776 and LAN proxy on 18776 run under user systemd. They remain running during `docker compose down`, with storage and assessment unavailable until Compose starts again. On this server, `bash ~/serein.sh start` and `bash ~/serein.sh stop` manage Docker and those host services together.
 
 ## Model weights and MLflow
 
@@ -95,9 +123,10 @@ default to 0.30. The form also accepts rotation, adaptive and force. Example fro
 
 ## Operations
 
-The two systemd user units are enabled with user lingering. Commands on the 3090
+The LAN services use user systemd with lingering. Prometheus runs under Compose.
 
-    systemctl --user status serein serein-prometheus
+    systemctl --user status serein serein-assessment-ui serein-assessment-lan
+    docker compose ps
     systemctl --user restart serein
     journalctl --user -u serein -n 30
     curl http://127.0.0.1:9090/api/v1/targets

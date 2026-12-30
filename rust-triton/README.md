@@ -4,7 +4,7 @@ This is a two-container test installation on the 3090. It leaves the current API
 
 ## Start and stop
 
-Run these commands on the 3090 as talie. The Compose project is serein-triton.
+Run these commands on the 3090 as talie. These commands select the inference pair in the root Serein Compose project. Starting the API also starts its MinIO dependency.
 
 ```bash
 cd /home/talie/arshia/Serein/rust-triton
@@ -81,7 +81,7 @@ The change trades a later first response for more even completion times. GPU mem
 
 ## Checks on this host
 
-Use the local Rust toolchain and saved crates. The build runs offline and checks that both Docker base images are installed. Env files in ~/.config/serein stay outside the build context. The host paths in compose.yaml point to this deployment.
+Use the local Rust toolchain and saved crates. The build runs offline and checks that both Docker base images are installed. Env files in ~/.config/serein stay outside the build context. The host paths in ../docker-compose.yml point to this deployment.
 
 ```bash
 cd /home/talie/arshia/Serein

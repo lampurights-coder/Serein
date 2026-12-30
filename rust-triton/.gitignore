@@ -16,6 +16,5 @@ __pycache__/
 !/Cargo.lock
 !/Dockerfile
 !/Dockerfile.triton
-!/compose.yaml
 !/resize.cu
 !/repository/serein/config.pbtxt

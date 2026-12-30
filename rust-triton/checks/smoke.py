@@ -226,7 +226,8 @@ def main():
     assert data and data.client.bucket_exists(data.bucket)
     bucket = "serein-test-" + secrets.token_hex(12)
     data.client.make_bucket(bucket)
-    dc = ["docker", "compose", "--project-directory", os.environ["CANDIDATE"]]
+    manifest = Path(__file__).resolve().parents[2] / "docker-compose.yml"
+    dc = ["docker", "compose", "-f", str(manifest)]
 
     def compose(*args):
         subprocess.run(dc + list(args), check=True, stdin=subprocess.DEVNULL)
@@ -279,7 +280,7 @@ def main():
         finally:
             subprocess.run(["docker", "stop", name], check=True)
     finally:
-        compose("up", "-d", "--no-build", "--pull", "never")
+        compose("up", "-d", "--no-build", "--pull", "never", "api")
         assert bucket.startswith("serein-test-") and bucket != data.bucket
         for o in data.client.list_objects(bucket, recursive=True):
             data.client.remove_object(bucket, o.object_name)

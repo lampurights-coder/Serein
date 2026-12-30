@@ -18,6 +18,8 @@
 .env*
 __pycache__/
 !/.gitignore
+!/docker-compose.yml
+!/assessment-async/run.sh
 
 !/pyproject.toml
 !/config/*.yaml

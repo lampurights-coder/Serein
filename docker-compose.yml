@@ -1,0 +1,366 @@
+# Run from the Serein root on the RTX 3090 as talie.
+# Use the installed images and fail if a required bind source is missing.
+name: serein
+x-data: &data
+  type: bind
+  bind:
+    create_host_path: false
+x-readonly: &readonly
+  <<: *data
+  read_only: true
+x-probe: &probe
+  interval: 20s
+  timeout: 6s
+  retries: 4
+  start_period: 90s
+  start_interval: 2s
+x-common: &common
+  pull_policy: never
+  network_mode: host
+  user: "1000:1002"
+  read_only: true
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+  tmpfs:
+    - /tmp:size=1024m,mode=1777
+  stop_grace_period: 40s
+  restart: "no"
+services:
+  triton:
+    <<: *common
+    container_name: serein-triton-triton-1
+    image: serein-triton:1.0.0
+    build:
+      context: ./rust-triton
+      dockerfile: Dockerfile.triton
+    shm_size: 1gb
+    gpus: all
+    healthcheck:
+      <<: *probe
+      # Ask Triton whether the Serein model itself is ready. The HTTP API is disabled.
+      test:
+        - CMD
+        - python3
+        - -B
+        - -c
+        - >-
+          import grpc, sys;
+          channel = grpc.insecure_channel("127.0.0.1:18081");
+          ready = channel.unary_unary("/inference.GRPCInferenceService/ModelReady");
+          sys.exit(ready(b"\x0a\x06serein", timeout=3) != b"\x08\x01")
+    environment:
+      HOME: /tmp
+      SEREIN_OVERLAP: ${SEREIN_OVERLAP:-1}
+      SEREIN_CUDA_RESIZE: ${SEREIN_CUDA_RESIZE:-1}
+      SEREIN_EXTRA_GRAPHS: ${SEREIN_EXTRA_GRAPHS:-1}
+      CUDA_CACHE_PATH: /tmp/cuda
+      PYTHONDONTWRITEBYTECODE: 1
+      OPENBLAS_NUM_THREADS: 1
+      PYTHONPATH: /bindings:/conda/custom/env/sam/lib/python3.12/site-packages:/conda/custom/env/yolo/lib/python3.11/site-packages
+    volumes:
+      - <<: *readonly
+        source: /conda/custom/env/sam/lib/python3.12/site-packages
+        target: /conda/custom/env/sam/lib/python3.12/site-packages
+      - <<: *readonly
+        source: /conda/custom/env/yolo/lib/python3.11/site-packages/cv2
+        target: /conda/custom/env/yolo/lib/python3.11/site-packages/cv2
+      - <<: *readonly
+        source: /conda/custom/env/yolo/lib/python3.11/site-packages/opencv_python.libs
+        target: /conda/custom/env/yolo/lib/python3.11/site-packages/opencv_python.libs
+      - <<: *readonly
+        source: ${SEREIN_HOME:-.}/src/serein/inference/gpu.py
+        target: /bindings/gpu.py
+      - <<: *readonly
+        source: ${SEREIN_HOME:-.}/models/parts-batch7
+        target: /bindings/7
+      - <<: *readonly
+        source: ${SEREIN_HOME:-.}/models/swin
+        target: /bindings/swin
+      - <<: *readonly
+        source: ${SEREIN_HOME:-.}/models/parts/parts-text.pt
+        target: /bindings/optimized/parts-text.pt
+      - <<: *readonly
+        source: ${SEREIN_HOME:-.}/models/parts/pixel1.plan
+        target: /bindings/optimized/pixel1.plan
+      - <<: *readonly
+        source: ${SEREIN_HOME:-.}/models/parts/projection.pt
+        target: /bindings/optimized/projection.pt
+      - <<: *readonly
+        source: ${SEREIN_HOME:-.}/models/parts/v5.plan
+        target: /bindings/optimized/v5.plan
+      - <<: *readonly
+        source: ${SEREIN_HOME:-.}/models/sam-damage/detector.plan
+        target: /bindings/damage/detector.plan
+      - <<: *readonly
+        source: ${SEREIN_HOME:-.}/models/sam-damage/parts-text.pt
+        target: /bindings/damage/parts-text.pt
+      - <<: *readonly
+        source: ${SEREIN_HOME:-.}/models/sam-damage/pixel1.plan
+        target: /bindings/damage/pixel1.plan
+      - <<: *readonly
+        source: ${SEREIN_HOME:-.}/models/sam-damage/projection.pt
+        target: /bindings/damage/projection.pt
+      - <<: *readonly
+        source: ${SEREIN_HOME:-.}/models/sam-damage/v5.plan
+        target: /bindings/damage/v5.plan
+      - <<: *readonly
+        source: ${SEREIN_HOME:-.}/models/filters/clip16.plan
+        target: /bindings/parts-api/clip16.plan
+      - <<: *readonly
+        source: ${SEREIN_HOME:-.}/models/filters/tilt16.plan
+        target: /bindings/parts-api/tilt16.plan
+      - <<: *readonly
+        source: ${SEREIN_HOME:-.}/models/filters/vehicle_labels.npz
+        target: /bindings/parts-api/vehicle_labels.npz
+      - <<: *readonly
+        source: ${SEREIN_HOME:-.}/models/filters/view16.plan
+        target: /bindings/parts-api/view16.plan
+      - <<: *readonly
+        source: ${SEREIN_HOME:-.}/models/yolo/selective.plan
+        target: /bindings/fusion/selective.plan
+      - <<: *readonly
+        source: /talie-hdd/00/tasks/ardalan/exports/sam3-parts-trt-opt-20261215/optimized/car_parts.py
+        target: /bindings/optimized/car_parts.py
+      - <<: *readonly
+        source: /talie-hdd/00/tasks/ardalan/exports/sam3-parts-trt-opt-20261215/optimized/runtime.so
+        target: /bindings/optimized/runtime.so
+      - <<: *readonly
+        source: /talie-hdd/00/tasks/ardalan/exports/cardd-trt-specialist-2-b76d/car_parts.py
+        target: /bindings/damage/car_parts.py
+      - <<: *readonly
+        source: /talie-hdd/00/tasks/ardalan/exports/cardd-trt-specialist-2-b76d/runtime.so
+        target: /bindings/damage/runtime.so
+      - <<: *readonly
+        source: /talie-hdd/00/tasks/ardalan/exports/sam3-parts-trt-opt-20261215/prompt-batch-mld53g7w/parts-api/routing.py
+        target: /bindings/parts-api/routing.py
+      - <<: *readonly
+        source: /talie-hdd/00/tasks/ardalan/exports/sam3-parts-trt-opt-20261215/prompt-batch-mld53g7w/parts-api/swin_runtime.py
+        target: /bindings/parts-api/swin_runtime.py
+      - <<: *readonly
+        source: /talie-hdd/00/tasks/ardalan/exports/sam3-parts-trt-opt-20261215/prompt-batch-mld53g7w/parts-api/small_engine.py
+        target: /bindings/parts-api/small_engine.py
+      - <<: *readonly
+        source: /talie-hdd/00/tasks/ardalan/exports/sam3-parts-trt-opt-20261215/prompt-batch-mld53g7w/fusion-int8-scqtxkxi/names.json
+        target: /bindings/fusion/names.json
+      - <<: *readonly
+        source: /talie-hdd/00/tasks/ardalan/exports/sam3-parts-trt-opt-20261215/prompt-batch-mld53g7w/fusion-int8-scqtxkxi/yolo_runtime.py
+        target: /bindings/fusion/yolo_runtime.py
+      - <<: *readonly
+        source: /usr/lib/x86_64-linux-gnu/libnvinfer.so.10
+        target: /usr/lib/x86_64-linux-gnu/libnvinfer.so.10
+      - <<: *readonly
+        source: /usr/lib/x86_64-linux-gnu/libnvinfer_plugin.so.10
+        target: /usr/lib/x86_64-linux-gnu/libnvinfer_plugin.so.10
+      - <<: *readonly
+        source: /usr/lib/x86_64-linux-gnu/libGL.so.1
+        target: /usr/lib/x86_64-linux-gnu/libGL.so.1
+      - <<: *readonly
+        source: /usr/lib/x86_64-linux-gnu/libGLX.so.0
+        target: /usr/lib/x86_64-linux-gnu/libGLX.so.0
+      - <<: *readonly
+        source: /usr/lib/x86_64-linux-gnu/libGLdispatch.so.0
+        target: /usr/lib/x86_64-linux-gnu/libGLdispatch.so.0
+      - <<: *readonly
+        source: /usr/lib/x86_64-linux-gnu/libX11.so.6
+        target: /usr/lib/x86_64-linux-gnu/libX11.so.6
+      - <<: *readonly
+        source: /usr/lib/x86_64-linux-gnu/libxcb.so.1
+        target: /usr/lib/x86_64-linux-gnu/libxcb.so.1
+      - <<: *readonly
+        source: /usr/lib/x86_64-linux-gnu/libXau.so.6
+        target: /usr/lib/x86_64-linux-gnu/libXau.so.6
+      - <<: *readonly
+        source: /usr/lib/x86_64-linux-gnu/libXdmcp.so.6
+        target: /usr/lib/x86_64-linux-gnu/libXdmcp.so.6
+      - <<: *readonly
+        source: /usr/lib/x86_64-linux-gnu/libbsd.so.0
+        target: /usr/lib/x86_64-linux-gnu/libbsd.so.0
+      - <<: *readonly
+        source: /usr/lib/x86_64-linux-gnu/libmd.so.0
+        target: /usr/lib/x86_64-linux-gnu/libmd.so.0
+
+  api:
+    <<: *common
+    image: serein-api:1.0.0
+    container_name: serein-triton-api-1
+    build: ./rust-triton
+    depends_on:
+      triton:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    healthcheck:
+      <<: *probe
+      test:
+        - CMD-SHELL
+        - >-
+          curl --noproxy '*' -fsS --max-time 4 "http://$$SEREIN_LISTEN/health"
+          | grep -Eq '"ready"[[:space:]]*:[[:space:]]*true'
+    env_file:
+      - ${HOME}/.config/serein/comparison.env
+      - ${SEREIN_MINIO_ENV_FILE:-${HOME}/.config/serein/minio.env}
+    environment:
+      HOME: /tmp
+      SEREIN_LISTEN: ${SEREIN_LISTEN:-127.0.0.1:18765}
+      SEREIN_ROOT: /srv
+      SEREIN_PARTS_API: /srv/bindings
+      SEREIN_FUSION: /srv/fusion.py
+      PYTHONHOME: /conda/custom/env/sam
+      PYTHONPATH: /srv:/srv/src:/srv/bindings:/extras:/conda/custom/env/sam/lib/python3.12/site-packages:/conda/custom/env/yolo/lib/python3.11/site-packages
+      PYTHONDONTWRITEBYTECODE: 1
+      OPENBLAS_NUM_THREADS: 1
+      LD_LIBRARY_PATH: /usr/local/lib:/srv/utils
+      CUDA_VISIBLE_DEVICES: ""
+    volumes:
+      - <<: *readonly
+        source: /conda/custom/env/sam/lib/python3.12
+        target: /conda/custom/env/sam/lib/python3.12
+      - <<: *readonly
+        source: /conda/custom/env/sam/lib/libpython3.12.so.1.0
+        target: /usr/local/lib/libpython3.12.so.1.0
+      - <<: *readonly
+        source: /conda/custom/env/yolo/lib/python3.11/site-packages/cv2
+        target: /conda/custom/env/yolo/lib/python3.11/site-packages/cv2
+      - <<: *readonly
+        source: /conda/custom/env/yolo/lib/python3.11/site-packages/opencv_python.libs
+        target: /conda/custom/env/yolo/lib/python3.11/site-packages/opencv_python.libs
+      - <<: *readonly
+        source: /usr/lib/x86_64-linux-gnu/libGL.so.1
+        target: /usr/lib/x86_64-linux-gnu/libGL.so.1
+      - <<: *readonly
+        source: /usr/lib/x86_64-linux-gnu/libGLX.so.0
+        target: /usr/lib/x86_64-linux-gnu/libGLX.so.0
+      - <<: *readonly
+        source: /usr/lib/x86_64-linux-gnu/libGLdispatch.so.0
+        target: /usr/lib/x86_64-linux-gnu/libGLdispatch.so.0
+      - <<: *readonly
+        source: /usr/share/fonts/truetype/dejavu
+        target: /usr/share/fonts/truetype/dejavu
+      - <<: *readonly
+        source: ${SEREIN_HOME:-.}/src
+        target: /srv/src
+      - <<: *readonly
+        source: /home/talie/.local/lib/python3.12/site-packages
+        target: /extras
+      - <<: *readonly
+        source: ${SEREIN_HOME:-.}/config
+        target: /srv/config
+      - <<: *readonly
+        source: ${SEREIN_HOME:-.}/web
+        target: /srv/web
+      - <<: *readonly
+        source: ${SEREIN_HOME:-.}/tools/deps
+        target: /srv/tools/deps
+      - <<: *readonly
+        source: ${SEREIN_HOME:-.}/models/manifest.json
+        target: /srv/models/manifest.json
+      - <<: *readonly
+        source: ${SEREIN_HOME:-.}/utils/pixel2.so
+        target: /srv/utils/pixel2.so
+      - <<: *readonly
+        source: ${SEREIN_HOME:-.}/utils/libturbojpeg.so.0
+        target: /srv/utils/libturbojpeg.so.0
+      - <<: *data
+        source: ${SEREIN_STATE:-${HOME}/.local/share/serein-triton}
+        target: /srv/data
+      - <<: *readonly
+        source: /talie-hdd/00/tasks/ardalan/exports/sam3-parts-trt-opt-20261215/prompt-batch-mld53g7w/parts-api/routing.py
+        target: /srv/bindings/routing.py
+      - <<: *readonly
+        source: /talie-hdd/00/tasks/ardalan/exports/sam3-parts-trt-opt-20261215/prompt-batch-mld53g7w/parts-api/layout_rules.py
+        target: /srv/bindings/layout_rules.py
+      - <<: *readonly
+        source: /talie-hdd/00/tasks/ardalan/exports/sam3-parts-trt-opt-20261215/prompt-batch-mld53g7w/fusion-int8-scqtxkxi/yolo_runtime.py
+        target: /srv/bindings/yolo_runtime.py
+      - <<: *readonly
+        source: /home/talie/arshia/fusion-car-epoch6-dislocation-inference/fuse_yolo_sam_sided.py
+        target: /srv/fusion.py
+
+  assessment:
+    image: serein-assessment-async:1.0.0
+    container_name: serein-async-assessment-1
+    user: "${RUN_UID:-1000}:${RUN_GID:-1002}"
+    pull_policy: never
+    depends_on:
+      minio:
+        condition: service_healthy
+    healthcheck:
+      <<: *probe
+      test: ["CMD", "curl", "--noproxy", "*", "-fsS", "--max-time", "4", "http://127.0.0.1:8777/health"]
+    network_mode: host
+    restart: unless-stopped
+    stop_grace_period: 105s
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp"]
+    volumes:
+      - <<: *readonly
+        source: ${SEREIN_MINIO_ENV_FILE:-${HOME}/.config/serein/minio.env}
+        target: /app/.config/serein/minio.env
+      - <<: *readonly
+        source: ./assessment-async/.env
+        target: /run/assessment.env
+      - <<: *data
+        source: ${HOME}/.local/share/serein-async
+        target: /reports
+
+  minio:
+    container_name: serein-minio
+    image: docker.arvancloud.ir/minio/minio@sha256:14cea493d9a34af32f524e538b8346cf79f3321eff8e708c1e2960462bd8936e
+    pull_policy: never
+    restart: unless-stopped
+    network_mode: bridge
+    stop_grace_period: 45s
+    healthcheck:
+      <<: *probe
+      test: ["CMD", "curl", "--noproxy", "*", "-fsS", "--max-time", "4", "http://127.0.0.1:9000/minio/health/ready"]
+    command: ["server", "/data", "--console-address", ":9001"]
+    env_file: "${SEREIN_MINIO_ENV_FILE:-${HOME}/.config/serein/minio.env}"
+    environment:
+      MINIO_BROWSER: "on"
+    ports:
+      - "127.0.0.1:19100:9000"
+      - "127.0.0.1:19101:9001"
+    volumes:
+      - <<: *data
+        source: ${SEREIN_MINIO_DATA_DIR:-/talie-hdd/00/tasks/ardalan/exports/Serein/inspection-archive}
+        target: /data
+
+  prometheus:
+    container_name: serein-prometheus
+    image: python@sha256:3ba2e48b887586835af6a0c35fc6fc6086fb4881e963082330ab0a35f3f42c16
+    pull_policy: never
+    restart: unless-stopped
+    network_mode: host
+    user: "${SEREIN_PROMETHEUS_UID:-1000}:${SEREIN_PROMETHEUS_GID:-1002}"
+    stop_grace_period: 45s
+    healthcheck:
+      <<: *probe
+      test: ["CMD", "curl", "--noproxy", "*", "-fsS", "--max-time", "4", "http://127.0.0.1:9090/-/ready"]
+    entrypoint: ["/usr/local/bin/prometheus"]
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=7d
+      - --storage.tsdb.retention.size=256MB
+      - --web.listen-address=127.0.0.1:9090
+    volumes:
+      - <<: *readonly
+        source: ./tools/dist/usr/bin/prometheus
+        target: /usr/local/bin/prometheus
+      - <<: *readonly
+        source: ./deploy/prometheus.yml
+        target: /etc/prometheus/prometheus.yml
+      - <<: *readonly
+        source: ./tools/dist/usr/share/prometheus/web
+        target: /usr/share/prometheus/web
+      - <<: *readonly
+        source: ./tools/dist/usr/share/javascript
+        target: /usr/share/javascript
+      - <<: *readonly
+        source: ./tools/dist/usr/share/fonts-glyphicons
+        target: /usr/share/fonts-glyphicons
+      - <<: *data
+        source: ./data/metrics
+        target: /prometheus
