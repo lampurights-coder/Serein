@@ -32,6 +32,24 @@ The MinIO archive lives under `/talie-hdd/00/tasks/ardalan/exports/Serein/inspec
 
 The existing LAN inspector on 8765, assessment viewer on 8776 and LAN proxy on 18776 run under user systemd. They remain running during `docker compose down`, with storage and assessment unavailable until Compose starts again. On this server, `bash ~/serein.sh start` and `bash ~/serein.sh stop` manage Docker and those host services together.
 
+### Run from a second checkout on the same host
+
+Set `SEREIN_RUNTIME_DIR` to the absolute path of the existing installation
+to reuse its models, native libraries, tools, assessment settings and
+Prometheus data. Leave `SEREIN_HOME` unset to load source, configuration and
+web assets from the current checkout. Existing installs can leave both unset.
+
+```bash
+export SEREIN_RUNTIME_DIR=/home/talie/arshia/Serein
+docker compose config --quiet
+docker compose ps
+```
+
+Both checkouts address the same five containers. Starting from a second
+checkout can recreate them with new source mounts. Rebuild images explicitly
+when changing compiled code. The model files and private settings stay on the
+host.
+
 ## Model weights and MLflow
 
 Connect to the team network to open [MLflow](http://192.168.10.10:5000). Click a model name for the run and its **Artifacts** tab, or click a field name to open the JSON containing the checkpoint location. **MLflow stores references.** The weight files live on the RTX 3090 and require an authorized SSH account. Git access alone does not grant access to the files.

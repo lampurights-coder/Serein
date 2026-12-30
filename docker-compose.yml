@@ -71,52 +71,52 @@ services:
         source: ${SEREIN_HOME:-.}/src/serein/inference/gpu.py
         target: /bindings/gpu.py
       - <<: *readonly
-        source: ${SEREIN_HOME:-.}/models/parts-batch7
+        source: ${SEREIN_RUNTIME_DIR:-${SEREIN_HOME:-.}}/models/parts-batch7
         target: /bindings/7
       - <<: *readonly
-        source: ${SEREIN_HOME:-.}/models/swin
+        source: ${SEREIN_RUNTIME_DIR:-${SEREIN_HOME:-.}}/models/swin
         target: /bindings/swin
       - <<: *readonly
-        source: ${SEREIN_HOME:-.}/models/parts/parts-text.pt
+        source: ${SEREIN_RUNTIME_DIR:-${SEREIN_HOME:-.}}/models/parts/parts-text.pt
         target: /bindings/optimized/parts-text.pt
       - <<: *readonly
-        source: ${SEREIN_HOME:-.}/models/parts/pixel1.plan
+        source: ${SEREIN_RUNTIME_DIR:-${SEREIN_HOME:-.}}/models/parts/pixel1.plan
         target: /bindings/optimized/pixel1.plan
       - <<: *readonly
-        source: ${SEREIN_HOME:-.}/models/parts/projection.pt
+        source: ${SEREIN_RUNTIME_DIR:-${SEREIN_HOME:-.}}/models/parts/projection.pt
         target: /bindings/optimized/projection.pt
       - <<: *readonly
-        source: ${SEREIN_HOME:-.}/models/parts/v5.plan
+        source: ${SEREIN_RUNTIME_DIR:-${SEREIN_HOME:-.}}/models/parts/v5.plan
         target: /bindings/optimized/v5.plan
       - <<: *readonly
-        source: ${SEREIN_HOME:-.}/models/sam-damage/detector.plan
+        source: ${SEREIN_RUNTIME_DIR:-${SEREIN_HOME:-.}}/models/sam-damage/detector.plan
         target: /bindings/damage/detector.plan
       - <<: *readonly
-        source: ${SEREIN_HOME:-.}/models/sam-damage/parts-text.pt
+        source: ${SEREIN_RUNTIME_DIR:-${SEREIN_HOME:-.}}/models/sam-damage/parts-text.pt
         target: /bindings/damage/parts-text.pt
       - <<: *readonly
-        source: ${SEREIN_HOME:-.}/models/sam-damage/pixel1.plan
+        source: ${SEREIN_RUNTIME_DIR:-${SEREIN_HOME:-.}}/models/sam-damage/pixel1.plan
         target: /bindings/damage/pixel1.plan
       - <<: *readonly
-        source: ${SEREIN_HOME:-.}/models/sam-damage/projection.pt
+        source: ${SEREIN_RUNTIME_DIR:-${SEREIN_HOME:-.}}/models/sam-damage/projection.pt
         target: /bindings/damage/projection.pt
       - <<: *readonly
-        source: ${SEREIN_HOME:-.}/models/sam-damage/v5.plan
+        source: ${SEREIN_RUNTIME_DIR:-${SEREIN_HOME:-.}}/models/sam-damage/v5.plan
         target: /bindings/damage/v5.plan
       - <<: *readonly
-        source: ${SEREIN_HOME:-.}/models/filters/clip16.plan
+        source: ${SEREIN_RUNTIME_DIR:-${SEREIN_HOME:-.}}/models/filters/clip16.plan
         target: /bindings/parts-api/clip16.plan
       - <<: *readonly
-        source: ${SEREIN_HOME:-.}/models/filters/tilt16.plan
+        source: ${SEREIN_RUNTIME_DIR:-${SEREIN_HOME:-.}}/models/filters/tilt16.plan
         target: /bindings/parts-api/tilt16.plan
       - <<: *readonly
-        source: ${SEREIN_HOME:-.}/models/filters/vehicle_labels.npz
+        source: ${SEREIN_RUNTIME_DIR:-${SEREIN_HOME:-.}}/models/filters/vehicle_labels.npz
         target: /bindings/parts-api/vehicle_labels.npz
       - <<: *readonly
-        source: ${SEREIN_HOME:-.}/models/filters/view16.plan
+        source: ${SEREIN_RUNTIME_DIR:-${SEREIN_HOME:-.}}/models/filters/view16.plan
         target: /bindings/parts-api/view16.plan
       - <<: *readonly
-        source: ${SEREIN_HOME:-.}/models/yolo/selective.plan
+        source: ${SEREIN_RUNTIME_DIR:-${SEREIN_HOME:-.}}/models/yolo/selective.plan
         target: /bindings/fusion/selective.plan
       - <<: *readonly
         source: /talie-hdd/00/tasks/ardalan/exports/sam3-parts-trt-opt-20261215/optimized/car_parts.py
@@ -249,16 +249,16 @@ services:
         source: ${SEREIN_HOME:-.}/web
         target: /srv/web
       - <<: *readonly
-        source: ${SEREIN_HOME:-.}/tools/deps
+        source: ${SEREIN_RUNTIME_DIR:-${SEREIN_HOME:-.}}/tools/deps
         target: /srv/tools/deps
       - <<: *readonly
-        source: ${SEREIN_HOME:-.}/models/manifest.json
+        source: ${SEREIN_RUNTIME_DIR:-${SEREIN_HOME:-.}}/models/manifest.json
         target: /srv/models/manifest.json
       - <<: *readonly
-        source: ${SEREIN_HOME:-.}/utils/pixel2.so
+        source: ${SEREIN_RUNTIME_DIR:-${SEREIN_HOME:-.}}/utils/pixel2.so
         target: /srv/utils/pixel2.so
       - <<: *readonly
-        source: ${SEREIN_HOME:-.}/utils/libturbojpeg.so.0
+        source: ${SEREIN_RUNTIME_DIR:-${SEREIN_HOME:-.}}/utils/libturbojpeg.so.0
         target: /srv/utils/libturbojpeg.so.0
       - <<: *data
         source: ${SEREIN_STATE:-${HOME}/.local/share/serein-triton}
@@ -299,7 +299,7 @@ services:
         source: ${SEREIN_MINIO_ENV_FILE:-${HOME}/.config/serein/minio.env}
         target: /app/.config/serein/minio.env
       - <<: *readonly
-        source: ./assessment-async/.env
+        source: ${SEREIN_RUNTIME_DIR:-.}/assessment-async/.env
         target: /run/assessment.env
       - <<: *data
         source: ${HOME}/.local/share/serein-async
@@ -347,20 +347,20 @@ services:
       - --web.listen-address=127.0.0.1:9090
     volumes:
       - <<: *readonly
-        source: ./tools/dist/usr/bin/prometheus
+        source: ${SEREIN_RUNTIME_DIR:-.}/tools/dist/usr/bin/prometheus
         target: /usr/local/bin/prometheus
       - <<: *readonly
         source: ./deploy/prometheus.yml
         target: /etc/prometheus/prometheus.yml
       - <<: *readonly
-        source: ./tools/dist/usr/share/prometheus/web
+        source: ${SEREIN_RUNTIME_DIR:-.}/tools/dist/usr/share/prometheus/web
         target: /usr/share/prometheus/web
       - <<: *readonly
-        source: ./tools/dist/usr/share/javascript
+        source: ${SEREIN_RUNTIME_DIR:-.}/tools/dist/usr/share/javascript
         target: /usr/share/javascript
       - <<: *readonly
-        source: ./tools/dist/usr/share/fonts-glyphicons
+        source: ${SEREIN_RUNTIME_DIR:-.}/tools/dist/usr/share/fonts-glyphicons
         target: /usr/share/fonts-glyphicons
       - <<: *data
-        source: ./data/metrics
+        source: ${SEREIN_RUNTIME_DIR:-.}/data/metrics
         target: /prometheus
